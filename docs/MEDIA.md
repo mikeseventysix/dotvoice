@@ -15,7 +15,7 @@ an engine with tools (`gemini_live`, `openai_realtime`, `pipeline`); the page an
 | Radio | "play Radio Paradise", "play some techno", "… for 30 minutes" | built-in list, Radio tab, `[[media.radio]]` (.m3u/.pls are unpacked), radio-browser.info catalog | decoded on the speaker: mp3, AAC, m4a, ogg/vorbis | URL to the EchoMuse player |
 | Podcasts | "play the podcast …" (latest episode) | `[[media.podcasts]]` url = RSS | the same | the same |
 | Sleep sounds | "rain sounds for an hour", "white noise", "stop" | `sleep_minutes`, `sound_gain`, `fade_s` | made on the speaker: white, pink, brown, rain, ocean, fan | WAV from `/media/sound/{kind}`; needs `[media] public_url` |
-| Night mode | — | `[night]` start, end, volume, day_volume, ignore_wake, quiet_notify, follow_up_s, alarm_volume | yes | yes |
+| Night mode | — | `[night]` start, end, volume, day_volume, ignore_wake, wake_insist, quiet_notify, follow_up_s, alarm_volume | yes | yes |
 | Follow-up | a question right after the answer, without the wake word | `[assistant] follow_up_s`, `follow_up = { engine = N }` | yes | yes |
 | Scenes | a phrase from `phrases` | `[[scenes]]`: volume → say → weather → calendar → ha → radio/podcast/sound | yes | yes |
 | Ring | — | `[led]` missed, timer_running, night, errors | yes | if the speaker supports it and isn't listening |
@@ -83,7 +83,10 @@ catalog or by link works the same. Add yours on the Radio tab.
    (`DV_FW_TCP`, `DV_FW_UDP` in `dotvoice.env`), mDNS 5353.
 5. Through a server: `docker compose -f docker-compose.yml -f airplay/docker-compose.airplay.yml up -d`.
 6. The build for the Echo: `tools/build-airplay-arm.sh` (zig, static; no ALSA, Avahi or
-   D-Bus; built-in mDNS). About 0.8 MB.
+   D-Bus; built-in mDNS). About 0.8 MB. It applies
+   `tools/patches/shairport-sync-mbedtls3-sign.patch` (upstream fix 0ed6b5de08): without it,
+   4.3.7 built with mbedTLS 3 signs the Apple-Challenge wrongly and iPhone and Mac say
+   "Could not connect to Echo".
 
 ## Spotify (on the speaker)
 
@@ -93,7 +96,7 @@ catalog or by link works the same. Add yours on the Radio tab.
    and radio.
 3. AirPlay and Spotify at once: the one that started later plays; the other waits for
    a pause.
-4. Voice control ("play Queen", "pause", "next", "what's playing") goes through the
+4. Voice control ("play Queen", "pause", "next", "what's playing", "like this song") goes through the
    Spotify Web API: [MUSIC.md](MUSIC.md).
 
 ## Apple Music

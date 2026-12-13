@@ -51,6 +51,7 @@ pub const FIELDS: &[Field] = &[
     f!("assistant.follow_up_s", Kind::Int { min: 0, max: 60 }, |c| c.assistant.follow_up_s),
     f!("assistant.follow_up_question_s", Kind::Int { min: 0, max: 60 }, |c| c.assistant.follow_up_question_s),
     f!("assistant.local_commands", Kind::Bool, |c| c.assistant.local_commands),
+    f!("assistant.confirm_after_external", Kind::Bool, |c| c.assistant.confirm_after_external),
     f!("pipeline.barge_in", Kind::Bool, |c| c.pipeline.barge_in),
     f!("pipeline.silence_ms", Kind::Int { min: 300, max: 2500 }, |c| c.pipeline.silence_ms),
     f!("pipeline.vad_rms", Kind::Float { min: 0.003, max: 0.3 }, |c| c.pipeline.vad_rms),
@@ -70,6 +71,7 @@ pub const FIELDS: &[Field] = &[
     f!("night.alarm_volume", Kind::Int { min: 0, max: 10 }, |c| c.night.alarm_volume),
     f!("night.follow_up_s", Kind::Int { min: 0, max: 60 }, |c| c.night.follow_up_s),
     f!("night.ignore_wake", Kind::Bool, |c| c.night.ignore_wake),
+    f!("night.wake_insist", Kind::Int { min: 0, max: 10 }, |c| c.night.wake_insist),
     f!("night.quiet_notify", Kind::Bool, |c| c.night.quiet_notify),
     // Траты
     f!("budget.enabled", Kind::Bool, |c| c.budget.enabled),
@@ -222,6 +224,12 @@ fn same(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// Значение со страницы ничего не меняет против toml: то же самое, или пустой
+/// текст там, где в toml ничего нет (пустая подсказка = нет подсказки).
+fn as_base(v: &Value, base: &Value) -> bool {
+    same(v, base) || (base.is_null() && v.as_str().is_some_and(|s| s.trim().is_empty()))
+}
+
 pub fn base_values() -> Map<String, Value> {
     BASE.get().cloned().unwrap_or_default()
 }
@@ -339,7 +347,9 @@ pub fn state(cfg: &Config) -> Value {
                 "max": max,
                 "value": value,
                 "base": base.get(f.key).cloned().unwrap_or(Value::Null),
-                "changed": saved.contains_key(f.key),
+                "changed": saved
+                    .get(f.key)
+                    .is_some_and(|v| !as_base(v, base.get(f.key).unwrap_or(&Value::Null))),
                 // Сохранено, но ещё не действует: нужен перезапуск.
                 "pending": !same(&value, &running),
             })
@@ -356,6 +366,10 @@ pub fn update(cfg: &Config, toml_text: Option<&str>, changes: &Map<String, Value
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = &cfg.assistant.state_dir;
     let mut m = read(dir);
+    let base = match toml_text {
+        Some(t) => snapshot(&Config::parse(t)?),
+        None => base_values(),
+    };
     for (k, v) in changes {
         let f = field(k).ok_or_else(|| {
             anyhow::anyhow!(crate::tr!(
@@ -365,8 +379,13 @@ pub fn update(cfg: &Config, toml_text: Option<&str>, changes: &Map<String, Value
         })?;
         if v.is_null() {
             m.remove(k);
+            continue;
+        }
+        let v = check(f, v)?;
+        if as_base(&v, base.get(k.as_str()).unwrap_or(&Value::Null)) {
+            m.remove(k);
         } else {
-            m.insert(k.clone(), check(f, v)?);
+            m.insert(k.clone(), v);
         }
     }
     if let Some(t) = toml_text {
@@ -391,6 +410,16 @@ mod tests {
     }
 
     #[test]
+    fn same_as_toml_is_not_a_change() {
+        assert!(as_base(&json!(""), &Value::Null));
+        assert!(as_base(&json!("  "), &Value::Null));
+        assert!(as_base(&json!(700), &json!(700.0)));
+        assert!(!as_base(&json!("Земфира"), &Value::Null));
+        assert!(!as_base(&json!(""), &json!("подсказка")));
+        assert!(!as_base(&json!(false), &Value::Null));
+    }
+
+    #[test]
     fn overlay_patches_toml_and_validates() {
         let d = std::env::temp_dir().join(format!("dv-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -409,7 +438,16 @@ mod tests {
         let c2 = load_with_overlay(&toml).unwrap();
         assert_eq!(c2.pipeline.silence_ms, 550);
         assert_eq!(c2.night.start, "22:30");
-        assert_eq!(c2.pipeline.stt.prompt.as_deref(), Some(""));
+        // Пустая подсказка при пустой в toml — не изменение, файл её не держит.
+        assert_eq!(c2.pipeline.stt.prompt, None);
+        let saved = read(&c2.assistant.state_dir);
+        assert!(!saved.contains_key("pipeline.stt.prompt"));
+        // То же значение, что в toml, тоже не держится.
+        let mut same_as_toml = Map::new();
+        same_as_toml.insert("pipeline.silence_ms".into(), json!(700));
+        update(&c2, Some(&toml), &same_as_toml).unwrap();
+        assert!(!read(&c2.assistant.state_dir).contains_key("pipeline.silence_ms"));
+        update(&c2, Some(&toml), &ch).unwrap();
 
         // Неверные значения и чужие поля не проходят.
         let bad = |k: &str, v: Value| {

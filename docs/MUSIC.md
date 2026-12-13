@@ -51,14 +51,16 @@ about 180 days. Sendspin in EchoMuse is marked Early Access.
 ## Spotify by voice
 
 With a Spotify Connect receiver on the speaker (see [MEDIA.md](MEDIA.md)), voice commands
-("play Queen", "pause", "resume", "next", "back", "what's playing") go through the Spotify
-Web API (`dotvoice/src/spotify.rs`); the same works through `POST /api/media`.
+("play Queen", "pause", "resume", "next", "back", "what's playing", "like this song") go through
+the Spotify Web API (`dotvoice/src/spotify.rs`); the same works through `POST /api/media`.
 
 1. Create an app in the Spotify developer dashboard with the redirect URI
    `http://127.0.0.1:8888/callback` (Spotify doesn't accept the name `localhost`).
 2. `python3 tools/spotify-login.py`: signs in in the browser and writes `SPOTIFY_CLIENT_ID`,
    `SPOTIFY_CLIENT_SECRET` and `SPOTIFY_REFRESH_TOKEN` into `dotvoice.env` (mode 600; the
-   values are never printed). `--check` tests the refresh token.
+   values are never printed). `--check` tests the refresh token. Liking a track needs the
+   `user-library-modify` scope: a login made before 10.12.2026 must be redone, otherwise the
+   speaker says to sign in to Spotify again.
 3. `[spotify] enabled = true` in `dotvoice.toml`, `name` = the speaker's name in Spotify
    Connect.
 

@@ -6,12 +6,12 @@
 
 ## NOT DONE / NEEDS ATTENTION
 
-1. На Echo Dot 2 ничего не измерено нами. Цифры Echo — из журнала EchoMuse (их устройства) и разборов. Нагрузка `dotvoice edge` со звонком ChatGPT — оценка, проверка в `ROADMAP.md` H6.
+1. Нагрузка `dotvoice edge` на Echo измерена 12.12: dotvoice 7–25 МБ, свободно не меньше 380 МБ из 481, процессор колонки 14–35 % (`ON-DEVICE.ru.md`). Звонок ChatGPT по WebRTC на Echo не замерялся. Остальные цифры Echo — из журнала EchoMuse и разборов.
 2. ОЗУ Станции Лайт 1: источники расходятся. Замер `MemTotal 243956 kB` (hackalice.me) против «512 МБ DDR3» в README сторонних проектов. Беру замер.
 3. Нагрузку на CPU и задержку ответа agent-bridge и Alisa не публикуют. Есть только RSS клиента (~10 МиБ) и размер бинарника.
 4. Есть ли на MT8163 криптографические расширения ARMv8 — неизвестно. Сборка на них не полагается.
 5. Сборка `RUSTFLAGS_ARM='-C target-cpu=cortex-a53'` проверена только в qemu (`-cpu max`). По умолчанию отдаётся общая ARMv7-сборка.
-6. Автозапуск сделан одной строкой в `start_server.sh` EchoMuse (`tools/edge-autostart.sh`), на Echo не проверен: `ROADMAP.md` H7. Бюджет ресурсов всех функций — `ON-DEVICE.ru.md`.
+6. Автозапуск одной строкой в `start_server.sh` EchoMuse (`tools/edge-autostart.sh`) работает на Echo: после пропаданий питания dotvoice поднимается сам. Бюджет ресурсов всех функций — `ON-DEVICE.ru.md`.
 
 ## Сравнение
 

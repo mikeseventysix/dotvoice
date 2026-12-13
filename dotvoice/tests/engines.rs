@@ -240,7 +240,7 @@ async fn anthropic(
     }
     let sys = v["system"].as_str().unwrap();
     assert!(
-        sys.contains("теги интонации") && sys.contains("Везде, где это уместно"),
+        sys.contains("intonation tags") && sys.contains("Wherever the meaning calls for it"),
         "нет правила про теги: {sys}"
     );
     let tools = v["tools"].as_array().unwrap();
@@ -309,7 +309,12 @@ async fn anthropic(
     let r = &last["content"][0];
     assert_eq!(r["type"], "tool_result");
     assert_eq!(r["tool_use_id"], "tu1");
-    assert_eq!(r["content"], "Включаю свет");
+    // Модель уже прочла поиск: дом только по новой просьбе владельца (CBH-06).
+    assert!(
+        r["content"].as_str().unwrap().starts_with("Not done"),
+        "{}",
+        r["content"]
+    );
     let prev = &msgs[msgs.len() - 2];
     assert_eq!(
         prev["content"][1]["input"],
@@ -566,7 +571,7 @@ token_env = "DV_TEST_HA"
             "stt:openai",
             "llm:search",
             "llm:tool",
-            "ha:включи свет",
+            // После поиска в том же ходе дом не трогаем (CBH-06).
             "llm:answer"
         ],
         "{log:?}"
@@ -655,7 +660,10 @@ async fn fake_realtime(log: Log) -> String {
                     assert_eq!(v["item"]["type"], "function_call_output");
                     match v["item"]["call_id"].as_str().unwrap() {
                         "c1" => assert_eq!(v["item"]["output"], "Включаю свет"),
-                        "c2" => assert_eq!(v["item"]["output"], "Евро стоит 95 рублей."),
+                        "c2" => assert_eq!(
+                            v["item"]["output"],
+                            dotvoice::tools::wrap_external("Евро стоит 95 рублей.")
+                        ),
                         other => panic!("call_id {other}"),
                     }
                 }

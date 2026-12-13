@@ -1,7 +1,7 @@
 "use strict";
 // Вкладка «Музыка»: поиск в Spotify, запуск на колонке, история.
 // Использует $, el, api, toast из app.js. Текст с сервера — только textContent.
-const M = { kind: "", items: [], hist: [], now: null, poll: 0, busy: "" };
+const M = { kind: "", items: [], hist: [], now: null, poll: 0, busy: "", like: null };
 
 const KIND_RU = { track: $t("Трек"), artist: $t("Исполнитель"), album: $t("Альбом"), playlist: $t("Плейлист") };
 
@@ -144,6 +144,13 @@ function renderNow() {
   pp.dataset.a = playing ? "pause" : "resume";
   pp.setAttribute("aria-label", playing ? $t("Пауза") : $t("Продолжить"));
   pp.innerHTML = '<svg class="i"><use href="#i-' + (playing ? "pause" : "play") + '"/></svg>';
+  // Сердце: что сказал Spotify, а сразу после нажатия — то, что нажали.
+  const lk = $("mLike");
+  const liked = it && M.like && M.like.uri === it.uri ? M.like.on : !!(n && n.liked);
+  lk.setAttribute("aria-pressed", liked ? "true" : "false");
+  const lt = liked ? $t("Убрать из любимых") : $t("Нравится");
+  lk.setAttribute("aria-label", lt);
+  lk.title = lt;
   const dur = it && it.duration_ms;
   $("mBar").hidden = !dur;
   if (dur) $("mBarFill").style.width = Math.min(100, ((n.progress_ms || 0) / dur) * 100).toFixed(1) + "%";
@@ -240,6 +247,7 @@ $("mQ").addEventListener("search", () => {
 $("mCtl").onclick = async (ev) => {
   const b = ev.target.closest("button");
   if (!b) return;
+  if (b.dataset.a === "like") return like(b);
   try {
     const r = await api("POST", "api/media", { action: b.dataset.a });
     if (r.said) toast(r.said);
@@ -248,6 +256,23 @@ $("mCtl").onclick = async (ev) => {
   }
   setTimeout(loadNow, 700);
 };
+
+// Поставить или снять лайк с того, что играет в Spotify.
+async function like(b) {
+  const on = b.getAttribute("aria-pressed") !== "true";
+  b.disabled = true;
+  try {
+    const r = await api("POST", "api/music/like", { on });
+    M.like = { uri: r.uri, on: r.liked };
+    renderNow();
+    const what = r.artist ? r.title + " — " + r.artist : r.title;
+    toast((r.liked ? $t("В любимых: ") : $t("Убрал из любимых: ")) + what);
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    b.disabled = false;
+  }
+}
 
 $("mHistClear").onclick = async () => {
   if (!confirm($t("Очистить всю историю музыки?"))) return;

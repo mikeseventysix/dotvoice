@@ -18,3 +18,25 @@ def _mlp(x,p):
 def stock(X):
     p1=_mlp(X,'model'); p2=_mlp(X,'verifier_model'); return p1,p2,np.where(p1>=0.5,p2,p1)
 def wtime(j,padlen): return (76+8*(j+16-1))*0.01 + 0.0 - padlen/16000   # end-of-window time in audio seconds (approx)
+def live_clips(D):
+    """Labelled clips from the speaker (pull.sh, label.py) in D (…/live): lists of
+    (name, X, T) for "wake" and "not". For a wake, X holds only the windows ending
+    around the scored frame (offset_ms), where the word is; for the rest, the windows
+    that see clip audio only (the model looks 1.96 s back)."""
+    import json, wave
+    try: lab=json.load(open(D+'/labels.json',encoding='utf-8'))
+    except FileNotFoundError: return [],[]
+    off={}
+    for l in open(D+'/wakes.jsonl',encoding='utf-8'):
+        w=json.loads(l) if l.strip() else {}
+        if w.get('clip'): off[w['clip']]=w.get('offset_ms',2000)/1000
+    pos,neg=[],[]
+    for n,l in sorted(lab.items()):
+        p=D+'/wake-audio/'+n
+        if not os.path.exists(p): continue
+        f=wave.open(p); E,pl=embs(np.frombuffer(f.readframes(f.getnframes()),np.int16))
+        X=windows(E).astype(np.float32); T=np.array([wtime(j,pl) for j in range(len(X))])
+        if l=='wake':
+            o=off.get(n,2.0); sel=(T>=o-0.32)&(T<=o+0.16); pos.append((n,X[sel],T[sel]))
+        elif l=='not': neg.append((n,X[T>=1.9],T[T>=1.9]))
+    return pos,neg

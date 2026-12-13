@@ -4,7 +4,9 @@
 Правила Spotify 2026 (docs/LOG.md, S1):
 - Redirect URI обязан использовать loopback IP (http://127.0.0.1:8888/callback),
   имя localhost запрещено.
-- Scopes: user-read-playback-state user-modify-playback-state user-read-currently-playing.
+- Scopes: user-read-playback-state user-modify-playback-state user-read-currently-playing
+  user-library-modify (лайк трека, «Save Items to Library»), user-library-read
+  (проверка лайка в MegaMCP, «Check User's Saved Items»).
 - Токены и client_secret никогда не печатаются в stdout/stderr и хранятся в
   dotvoice.env с правами 600.
 
@@ -31,7 +33,10 @@ import urllib.request
 
 DEFAULT_ENV = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "dotvoice.env"))
 DEFAULT_PORT = 8888
-SCOPES = "user-read-playback-state user-modify-playback-state user-read-currently-playing"
+SCOPES = (
+    "user-read-playback-state user-modify-playback-state user-read-currently-playing "
+    "user-library-modify user-library-read"
+)
 ACCOUNTS_URL = os.environ.get("SPOTIFY_ACCOUNTS_URL", "https://accounts.spotify.com").rstrip("/")
 if not ACCOUNTS_URL.startswith("https://") and not ACCOUNTS_URL.startswith("http://127.0.0.1"):
     raise SystemExit("SPOTIFY_ACCOUNTS_URL должен быть https://")

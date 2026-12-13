@@ -234,6 +234,11 @@ struct FakeSpotify {
     appear_after_devices_call: AtomicUsize,
     devices_calls: AtomicUsize,
     now_playing: Mutex<Option<Value>>,
+    /// Вход без права user-library-modify: лайк получает 403.
+    no_library_scope: AtomicBool,
+    /// «Любимые»: что лайкнуто, и сколько раз спросили «в любимых?».
+    library: Mutex<std::collections::HashSet<String>>,
+    contains_calls: AtomicUsize,
     log: Mutex<Vec<String>>,
 }
 
@@ -384,6 +389,50 @@ async fn fake_currently_playing(
     }
 }
 
+async fn fake_library(
+    State(st): State<Arc<FakeSpotify>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> StatusCode {
+    if !check_auth(&st, &headers) {
+        return StatusCode::UNAUTHORIZED;
+    }
+    if st.no_library_scope.load(Ordering::SeqCst) {
+        return StatusCode::FORBIDDEN;
+    }
+    let uris = q.get("uris").cloned().unwrap_or_default();
+    st.log.lock().unwrap().push(format!("like:{uris}"));
+    st.library.lock().unwrap().insert(uris);
+    StatusCode::OK
+}
+
+async fn fake_unlike(
+    State(st): State<Arc<FakeSpotify>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> StatusCode {
+    if !check_auth(&st, &headers) {
+        return StatusCode::UNAUTHORIZED;
+    }
+    let uris = q.get("uris").cloned().unwrap_or_default();
+    st.log.lock().unwrap().push(format!("unlike:{uris}"));
+    st.library.lock().unwrap().remove(&uris);
+    StatusCode::OK
+}
+
+async fn fake_contains(
+    State(st): State<Arc<FakeSpotify>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> (StatusCode, Json<Value>) {
+    if !check_auth(&st, &headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "expired"})));
+    }
+    st.contains_calls.fetch_add(1, Ordering::SeqCst);
+    let uris = q.get("uris").cloned().unwrap_or_default();
+    (StatusCode::OK, Json(json!([st.library.lock().unwrap().contains(&uris)])))
+}
+
 async fn start_fake_spotify(st: Arc<FakeSpotify>) -> String {
     let app = Router::new()
         .route("/api/token", post(fake_token))
@@ -394,6 +443,8 @@ async fn start_fake_spotify(st: Arc<FakeSpotify>) -> String {
         .route("/v1/me/player/next", post(fake_next))
         .route("/v1/me/player/previous", post(fake_prev))
         .route("/v1/me/player/currently-playing", get(fake_currently_playing))
+        .route("/v1/me/library", put(fake_library).delete(fake_unlike))
+        .route("/v1/me/library/contains", get(fake_contains))
         .with_state(st);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
@@ -412,6 +463,7 @@ async fn spotify_web_api_flow_and_token_refresh() {
         "is_playing": true,
         "item": {
             "name": "Bohemian Rhapsody",
+            "uri": "spotify:track:4u7EnebtmKWzUH433cf5Qv",
             "artists": [{"name": "Queen"}]
         }
     }));
@@ -496,6 +548,50 @@ api_base = "{base}/v1"
         "Now playing Bohemian Rhapsody by Queen."
     );
 
+    // 4б. «Поставь лайк» сохраняет играющий трек; без права на библиотеку — просит войти заново.
+    assert!(chat_names.contains(&"like_track".into()));
+    let like = intents::parse("поставь лайк").unwrap();
+    assert!(tb.accepts(&like));
+    assert_eq!(
+        tb.run(like, "ru").await,
+        "Поставил лайк: Bohemian Rhapsody — Queen."
+    );
+    assert_eq!(tb.call("like_track", "{}", "en").await, "Liked Bohemian Rhapsody by Queen.");
+    st.no_library_scope.store(true, Ordering::SeqCst);
+    assert_eq!(
+        tb.run(Intent::LikeTrack, "ru").await,
+        "Spotify пока не даёт ставить лайки: нужно заново войти в Spotify."
+    );
+    st.no_library_scope.store(false, Ordering::SeqCst);
+    let playing = st.now_playing.lock().unwrap().take();
+    assert_eq!(
+        tb.run(Intent::LikeTrack, "ru").await,
+        "В Spotify сейчас ничего не играет."
+    );
+    *st.now_playing.lock().unwrap() = playing;
+
+    // 4в. Сердце на странице: «в любимых?» из Spotify, один вопрос на трек;
+    // лайк и снятие лайка сразу видны без нового вопроса.
+    let liked = |v: Option<Value>| v.unwrap()["liked"].clone();
+    assert_eq!(liked(client.now_item().await.unwrap()), json!(true));
+    assert_eq!(st.contains_calls.load(Ordering::SeqCst), 0);
+    assert!(matches!(
+        client.set_liked_current(false).await.unwrap(),
+        dotvoice::spotify::LikeOutcome::Liked(_)
+    ));
+    assert_eq!(liked(client.now_item().await.unwrap()), json!(false));
+    let other = "spotify:track:0other";
+    st.now_playing.lock().unwrap().as_mut().unwrap()["item"]["uri"] = json!(other);
+    assert_eq!(liked(client.now_item().await.unwrap()), json!(false));
+    assert_eq!(liked(client.now_item().await.unwrap()), json!(false));
+    assert_eq!(st.contains_calls.load(Ordering::SeqCst), 1);
+    st.library.lock().unwrap().insert(other.into());
+    client.set_liked_current(true).await.unwrap();
+    assert_eq!(liked(client.now_item().await.unwrap()), json!(true));
+    assert_eq!(st.contains_calls.load(Ordering::SeqCst), 1);
+    st.now_playing.lock().unwrap().as_mut().unwrap()["item"]["uri"] =
+        json!("spotify:track:4u7EnebtmKWzUH433cf5Qv");
+
     // 5. Истёкший токен (401) -> автоматическое обновление и успешный повтор.
     st.fail_next_with_401.store(true, Ordering::SeqCst);
     assert_eq!(tb.run(Intent::Music(MusicAction::Next), "en").await, "Next.");
@@ -514,6 +610,15 @@ api_base = "{base}/v1"
         "{log:?}"
     );
     assert!(log.contains(&"pause".into()));
+    assert_eq!(
+        log.iter()
+            .filter(|l| *l == "like:spotify:track:4u7EnebtmKWzUH433cf5Qv")
+            .count(),
+        2,
+        "{log:?}"
+    );
+    assert!(log.contains(&"unlike:spotify:track:4u7EnebtmKWzUH433cf5Qv".into()), "{log:?}");
+    assert!(log.contains(&"like:spotify:track:0other".into()), "{log:?}");
     assert!(log.contains(&"next".into()));
     assert!(log.contains(&"previous".into()));
 }

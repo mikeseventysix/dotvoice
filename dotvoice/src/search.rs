@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 pub const TOOL_NAME: &str = "web_search";
-pub const DESCRIPTION: &str = "Поиск в интернете: новости, события, курсы, цены, расписания, \
-    результаты матчей, факты, которые могли измениться, и всё, чего ты не знаешь наверняка. \
-    query — короткий поисковый запрос на языке, на котором лучше искать.";
+pub const DESCRIPTION: &str = "Web search: news, events, exchange rates, prices, schedules, \
+    match results, facts that may have changed and anything you don't know for sure. \
+    query is a short search query in the language that is best to search in.";
 /// Сколько символов результата отдать модели.
 const MAX_CHARS: usize = 1500;
 
@@ -39,8 +39,8 @@ pub async fn search(c: &WebSearchSection, query: &str, lang: &str) -> Result<Str
                 "model": c.model,
                 "tools": [{"type": "web_search"}],
                 "reasoning": {"effort": "low"},
-                "instructions": "Найди ответ в интернете. Ответь фактами в 2–4 предложениях, \
-                    без ссылок, источников и разметки, на языке вопроса.",
+                "instructions": "Find the answer on the internet. Answer with facts in 2-4 \
+                    sentences, without links, sources or markup, in the language of the question.",
                 "input": query,
             });
             let v = post(

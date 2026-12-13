@@ -44,7 +44,7 @@ control(ws):  (один читатель; все обработчики ждут
 
 on_wake(session):
   ringing = stop_ring(); clear_missed()
-  if ringing or mode=off or (ночь и ignore_wake): listen_close; led off; return
+  if ringing or mode=off or (ночь и ignore_wake и не позвали wake_insist раз за 30 с): listen_close; тусклый знак кольцом (будильник — led off); return
   до 4 с ждать, пока кладётся прошлый звонок            (блокирует чтение /control, S2-05)
   if звонок идёт: listen_close; cmd Interrupt; return
   start_call(session)

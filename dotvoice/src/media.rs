@@ -411,41 +411,31 @@ pub struct Media {
 /// Что сделать в момент срабатывания таймера сна (например, пауза Spotify).
 pub type OnSleep = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
-/// Громкость по таймеру сна: 1 — до затухания, 0 — после срабатывания.
-/// Как часто запоминать поправку громкости источника (loudness.json).
-const LOUDNESS_SAVE_EVERY: Duration = Duration::from_secs(300);
-
-/// Выравниватель громкости источника, который запоминает поправку и при
-/// выходе, и при аборте задачи (Drop).
-struct LevelSave {
-    lev: Option<crate::loudness::Leveler>,
-    key: Option<String>,
+/// Выравниватель громкости источника: первый раз меряет уровень, замеренную
+/// поправку запоминает сразу (loudness.rs).
+struct Level {
+    lev: crate::loudness::Leveler,
+    key: String,
     state: StateDir,
 }
 
-impl LevelSave {
-    fn save(&self) {
-        if let (Some(k), Some(l)) = (&self.key, &self.lev)
-            && let Some(input) = l.input_db()
-        {
-            crate::loudness::remember(&self.state, k, l.gain_db());
-            tracing::debug!(
-                key = %k,
-                input_db = input,
-                gain_db = l.gain_db(),
+impl Level {
+    fn process(&mut self, b: &mut [i16]) {
+        self.lev.process(b);
+        if let Some(g) = self.lev.take_fixed() {
+            crate::loudness::remember(&self.state, &self.key, g);
+            tracing::info!(
+                key = %self.key,
+                input_db = self.lev.input_db(),
+                gain_db = g,
                 "{}",
-                crate::tr!("громкость источника", "source volume")
+                crate::tr!("громкость источника замерена", "source volume measured")
             );
         }
     }
 }
 
-impl Drop for LevelSave {
-    fn drop(&mut self) {
-        self.save();
-    }
-}
-
+/// Громкость по таймеру сна: 1 — до затухания, 0 — после срабатывания.
 pub fn sleep_gain(at: Option<Instant>, now: Instant, fade: Duration) -> f32 {
     match at {
         None => 1.0,
@@ -941,29 +931,17 @@ impl Media {
                 let out = tx;
                 let (tx, mut prx) = mpsc::channel::<Vec<i16>>(4);
                 let fader = async move {
-                    // Поправка запоминается и когда задачу абортят (stop, смена
-                    // станции): иначе прослушивание короче 5 мин не сохранялось.
-                    let mut guard = LevelSave {
-                        lev: level_key.as_ref().map(|k| {
-                            crate::loudness::Leveler::new(
-                                crate::loudness::MUSIC,
-                                crate::loudness::remembered(&state, k),
-                            )
-                        }),
-                        key: level_key,
+                    let mut level = level_key.map(|key| Level {
+                        lev: crate::loudness::Leveler::new(
+                            crate::loudness::MUSIC,
+                            crate::loudness::start(&state, &key),
+                        ),
+                        key,
                         state,
-                    };
-                    let mut saved_at = Instant::now();
+                    });
                     while let Some(mut b) = prx.recv().await {
-                        if let Some(l) = guard.lev.as_mut() {
+                        if let Some(l) = level.as_mut() {
                             l.process(&mut b);
-                        }
-                        // Поправка меняется медленно: раз в 5 минут хватает,
-                        // а запись с fsync раз в 30 с — это ~1000 записей на
-                        // eMMC за ночь радио.
-                        if saved_at.elapsed() > LOUDNESS_SAVE_EVERY {
-                            saved_at = Instant::now();
-                            guard.save();
                         }
                         let at = *sleep_at.lock().unwrap();
                         let now = Instant::now();
@@ -980,7 +958,6 @@ impl Media {
                             break;
                         }
                     }
-                    drop(guard);
                 };
                 // Своего конца у потоков нет: выключает таймер сна.
                 let deadline = None;
@@ -1611,10 +1588,10 @@ mod tests {
         assert!(!m.cancel_sleep());
     }
 
-    /// Поток кончился сам: таймер сна снят, поправка громкости запомнена,
-    /// даже если слушали меньше 5 минут.
+    /// Поток кончился сам: таймер сна снят. Поправка громкости запоминается,
+    /// как только замер окончен, и короткое прослушивание её не пишет.
     #[tokio::test]
-    async fn stream_end_clears_sleep_and_saves_level() {
+    async fn stream_end_clears_sleep_and_measures_level() {
         let dir = std::env::temp_dir().join(format!("dv-media-end-{}", std::process::id()));
         let st = crate::state::StateDir::new(&dir).unwrap();
         let (ev, _) = broadcast::channel(8);
@@ -1640,17 +1617,18 @@ mod tests {
         }
         assert!(m.now().is_none());
         assert_eq!(m.sleep_until(), None, "таймер сна остался");
-        assert!(crate::loudness::remembered(&st, "radio:Тест").is_some());
-        // Аборт (stop) тоже запоминает.
+        assert!(crate::loudness::remembered(&st, "radio:Тест").is_none(), "2 с — не замер");
+        // Минута звука: замер окончен и записан, не дожидаясь конца потока.
         let tx = m.play_live("radio", "Другая", "d").unwrap();
         let mut rx = m.take_stream(m.run_id()).unwrap();
-        for _ in 0..20 {
+        let blocks = (crate::loudness::MUSIC.measure_s * 10.0) as usize + 1;
+        for _ in 0..blocks {
             tx.send(loud.clone()).await.unwrap();
             rx.recv().await.unwrap();
         }
-        m.stop("d");
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(crate::loudness::remembered(&st, "radio:Другая").is_some());
+        m.stop("d");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

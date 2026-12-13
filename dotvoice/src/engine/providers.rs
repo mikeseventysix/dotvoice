@@ -877,18 +877,18 @@ pub fn tags_rule(c: &TtsSection) -> Option<String> {
         .collect::<Vec<_>>()
         .join(", ");
     let mut r = format!(
-        "Говори живо и с эмоциями. Голос понимает теги интонации в квадратных скобках \
-         на английском, например {list}. Везде, где это уместно по смыслу (радость, \
-         удивление, сочувствие, смех, шёпот, вздох), ставь подходящий тег перед словами, \
-         к которым он относится. Сила эмоций естественная, средняя, как у живого человека \
-         в разговоре: без перебора и без выкручивания на максимум, без истерик, крика, \
-         рыданий и восторга без причины. Сухих ответов без эмоций там, где они к месту, не надо."
+        "Speak with life and emotion. The voice understands intonation tags in square \
+         brackets, in English, for example {list}. Wherever the meaning calls for it (joy, \
+         surprise, sympathy, laughter, a whisper, a sigh), put a fitting tag before the words \
+         it applies to. Keep the emotion natural and moderate, like a real person in a \
+         conversation: don't overdo it or turn it up to the maximum, no hysterics, shouting, \
+         sobbing or delight without a reason. Don't give dry, flat answers where emotion fits."
     );
     if !c.allowed_tags.is_empty() {
-        r.push_str(" Другие теги голос не поймёт.");
+        r.push_str(" The voice won't understand other tags.");
     }
     if let Some(n) = c.max_tags_per_reply {
-        r.push_str(&format!(" Не больше {n} на ответ."));
+        r.push_str(&format!(" No more than {n} per reply."));
     }
     Some(r)
 }
@@ -1023,17 +1023,17 @@ mod tests {
         })
         .unwrap();
         assert!(
-            rule.contains("[laughs]") && rule.contains("Везде, где это уместно"),
+            rule.contains("[laughs]") && rule.contains("Wherever the meaning calls for it"),
             "{rule}"
         );
         assert!(
-            rule.contains("без перебора")
-                && rule.contains("средняя")
-                && !rule.contains("Не больше"),
+            rule.contains("don't overdo it")
+                && rule.contains("moderate")
+                && !rule.contains("No more than"),
             "{rule}"
         );
         assert!(
-            !rule.contains("спокойн") && !rule.contains("редко"),
+            !rule.contains("calm") && !rule.contains("rarely"),
             "{rule}"
         );
     }

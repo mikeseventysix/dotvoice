@@ -231,7 +231,7 @@ function render(s) {
 
   const sp = s.spend || {};
   const lim = s.budget || {};
-  const box = $("spend");
+  const box = $("spendNow");
   box.replaceChildren();
   const grid = el("div", undefined, "sp-now");
   box.append(grid);
@@ -317,6 +317,43 @@ function buttons(box, names, onClick) {
   box.hidden = !names.length;
 }
 
+// Значок карточки «Играет»: логотип станции, обложка трека Spotify, иначе нота.
+// Обложку спрашиваем один раз на трек.
+const nowArt = { track: "", url: "" };
+function setNowArt(now, logos) {
+  let url = "";
+  if (now && now.kind === "radio") url = logos[now.title] || "";
+  if (now && now.kind === "spotify" && now.track) {
+    if (nowArt.track !== now.track) {
+      const track = now.track;
+      nowArt.track = track;
+      nowArt.url = "";
+      api("GET", "api/music/now")
+        .then((d) => {
+          const it = d.now && d.now.item;
+          if (nowArt.track === track && it && it.image) {
+            nowArt.url = it.image;
+            setNowArt(now, logos);
+          }
+        })
+        .catch(() => {});
+    }
+    url = nowArt.url;
+  }
+  const ic = $("nowIc");
+  if (ic.dataset.src === url) return;
+  ic.dataset.src = url;
+  ic.classList.toggle("art", !!url);
+  if (url) {
+    const img = document.createElement("img");
+    img.src = url;
+    img.alt = "";
+    ic.replaceChildren(img);
+  } else {
+    ic.innerHTML = '<svg class="i"><use href="#i-music"/></svg>';
+  }
+}
+
 function renderExtras(s) {
   const n = s.night || {};
   $("nightText").hidden = !n.enabled;
@@ -326,6 +363,7 @@ function renderExtras(s) {
   const now = m.now;
   $("mediaStop").hidden = !now;
   $("nowKind").textContent = now ? $t("Играет · ") + (KIND[now.kind] || now.kind) : $t("Ничего не играет");
+  setNowArt(now, m.radio_logos || {});
   // Spotify и AirPlay сами по себе не название: показываем трек вместо них.
   const trackAsTitle = now && now.track && (now.kind === "spotify" || now.kind === "airplay");
   const title = now ? (trackAsTitle ? now.track : now.title) : $t("Скажите «включи радио» или выберите ниже");
@@ -350,7 +388,7 @@ function renderExtras(s) {
   const playingName = now && now.kind === "radio" ? now.title : "";
   const favs = (m.radio_favorites || []).filter((n) => radio.includes(n));
   const top = [...new Set([playingName, ...favs, ...radio].filter(Boolean))].slice(0, Math.max(6, Math.min(favs.length + 1, 12)));
-  $("radio").replaceChildren(
+  $("radioTiles").replaceChildren(
     ...top.map((n) => {
       const li = el("li", undefined, "st" + (n === playingName ? " on" : ""));
       const b = el("button", undefined, "st-play");

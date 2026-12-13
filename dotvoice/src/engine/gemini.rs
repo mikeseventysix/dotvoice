@@ -567,9 +567,15 @@ pub async fn run(cfg: Arc<GeminiConfig>, params: CallParams, io: &mut EngineIo) 
                             if io.spk_tx.send(pcm).await.is_err() { break; }
                         }
                     }
+                    // Модель искала в Google: ответ построен на чужом тексте.
+                    if sc.get("groundingMetadata").is_some_and(|g| !g.is_null()) {
+                        toolbox.mark_external();
+                    }
                     if sc.get("turnComplete").and_then(|v| v.as_bool()) == Some(true) {
                         speaking = false;
                         muted = false;
+                        // Ход окончен: следующая просьба владельца начнёт новый.
+                        toolbox.new_turn();
                         // Подтверждение включения музыки сказано: конец звонка.
                         if after_tool == Some(true) {
                             after_tool = None;

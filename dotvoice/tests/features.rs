@@ -181,6 +181,30 @@ async fn night_ignores_wake_and_quiets() {
     assert_eq!(rt.follow_up_s(dotvoice::config::EngineKind::Mock), 0);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn night_answers_when_called_again() {
+    let rt = cfg(
+        "night-insist",
+        "[night]\nenabled = true\nstart = \"12:00\"\nend = \"11:59\"\nignore_wake = true\nwake_insist = 2\n",
+    );
+    let (mut ctl, _data) = edge(&rt, &["oww_local_only"]).await;
+    if !rt.is_night() {
+        return; // попали в ту самую минуту
+    }
+    let wake = |s: u32| Message::text(json!({"type": "oww_wake", "session": s}).to_string());
+    ctl.send(wake(9)).await.unwrap();
+    let c = recv(&mut ctl, |v| v["type"] == "listen_close").await;
+    assert_eq!(c["reason"], "night");
+    // Слово услышано: тусклый знак кольцом, а не тьма.
+    let led = recv(&mut ctl, |v| v["type"] == "led_anim").await;
+    assert_eq!(led["anim"]["pattern"], "pulse");
+    // Позвали ещё раз за 30 с: колонка отвечает и ночью.
+    ctl.send(wake(10)).await.unwrap();
+    let ack = recv(&mut ctl, |v| v["type"] == "listen_ack" || v["type"] == "listen_close").await;
+    assert_eq!(ack["type"], "listen_ack", "{ack}");
+    assert_eq!(ack["session"], 10);
+}
+
 #[test]
 fn night_windows() {
     let rt = cfg(

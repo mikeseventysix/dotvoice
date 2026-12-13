@@ -259,9 +259,26 @@ pub struct FifoSource {
     pub unmute: Option<Arc<AtomicBool>>,
 }
 
+/// Настройки shairport-sync: dotvoice пишет их рядом с fifo при каждом запуске.
+/// Ползунок телефона по умолчанию приглушал звук на всю ширину программного
+/// микшера: −20 с iPhone давало −43 дБ, и на тихой колонке AirPlay было не слышно
+/// (10.12.2026). С 30 дБ: −20 → −13.5 дБ, −10 → −5 дБ, максимум — без приглушения.
+pub const SPS_CONF: &str = "// dotvoice пишет этот файл сам (src/airplay.rs), правки затрутся.
+general = {
+  volume_range_db = 30;
+};
+";
+
+/// Путь файла настроек shairport-sync: рядом с fifo.
+pub fn conf_path(cfg: &AirplaySection) -> String {
+    format!("{}.conf", cfg.pipe)
+}
+
 /// Аргументы shairport-sync.
 pub fn command_args(cfg: &AirplaySection) -> Vec<String> {
     vec![
+        "-c".into(),
+        conf_path(cfg),
         "-a".into(),
         cfg.name.clone(),
         "-p".into(),
@@ -506,6 +523,10 @@ pub async fn run_fifo(src: FifoSource, media: Arc<Media>) -> Result<()> {
 
 /// Главный цикл AirPlay: fifo -> Media.
 pub async fn run(cfg: AirplaySection, media: Arc<Media>) -> Result<()> {
+    if cfg.command.is_some() {
+        let path = conf_path(&cfg);
+        std::fs::write(&path, SPS_CONF).with_context(|| format!("AirPlay: {path}"))?;
+    }
     let child = cfg.command.as_ref().map(|cmd| ChildSpec {
         command: cmd.clone(),
         args: command_args(&cfg),
@@ -533,6 +554,19 @@ pub async fn run(cfg: AirplaySection, media: Arc<Media>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shairport_gets_volume_range_config() {
+        let cfg = AirplaySection {
+            pipe: "/tmp/x-airplay".into(),
+            ..Default::default()
+        };
+        let args = command_args(&cfg);
+        assert_eq!(args[..2], ["-c", "/tmp/x-airplay.conf"]);
+        // Опции — до `--`, после него только путь fifo.
+        assert_eq!(args[args.len() - 2..], ["--", "/tmp/x-airplay"]);
+        assert!(SPS_CONF.contains("volume_range_db = 30;"));
+    }
 
     #[test]
     fn pcm_in_rate_and_chunks() {

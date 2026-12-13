@@ -1,6 +1,6 @@
-//! «Включи радио» в режиме edge: колонка говорит короткое подтверждение,
-//! кладёт трубку (reason media_started, без окна follow_up), закрывает
-//! микрофон, а радио играет дальше без приглушения.
+//! Локальные команды в режиме edge: колонка говорит короткое подтверждение и
+//! кладёт трубку (reason command_done, без окна follow_up). «Включи радио»:
+//! микрофон закрыт, а радио играет дальше без приглушения.
 
 use axum::Json;
 use axum::Router;
@@ -27,8 +27,8 @@ fn env() {
     });
 }
 
-/// Поддельные STT/TTS/LLM и «радиостанция» (mp3 ~30 с).
-async fn fake_http() -> (String, Log) {
+/// Поддельные STT/TTS/LLM и «радиостанция» (mp3 ~30 с). STT слышит `said`.
+async fn fake_http(said: &'static str) -> (String, Log) {
     let log: Log = Arc::default();
     let mp3 = std::fs::read(format!(
         "{}/tests/fixtures/tone.mp3",
@@ -44,7 +44,7 @@ async fn fake_http() -> (String, Log) {
                 let l = Arc::clone(&l1);
                 async move {
                     l.lock().unwrap().push("stt".into());
-                    Json(json!({"text": "Включи радио."}))
+                    Json(json!({"text": said}))
                 }
             }),
         )
@@ -102,15 +102,21 @@ async fn recv(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
     .expect("не дождался сообщения")
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn play_radio_hangs_up_after_confirmation() {
+type Data = futures_util::stream::SplitStream<Ws>;
+
+/// Звонок в режиме edge: Echo регистрируется, слово, 0.6 с «голоса» и тишина;
+/// STT слышит `said`. follow_up и idle длинные: без «положить трубку после
+/// ответа» звонок висел бы 30+ с.
+async fn start_call(
+    said: &'static str,
+    name: &str,
+) -> (Arc<Runtime>, Ws, Data, Log, tokio::time::Instant) {
     env();
-    let (base, log) = fake_http().await;
-    let d = std::env::temp_dir().join(format!("dotvoice-mc-{}", std::process::id()));
+    let (base, log) = fake_http(said).await;
+    let d = std::env::temp_dir().join(format!("dotvoice-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     let d = d.display();
-    // follow_up и idle длинные: без media_started звонок висел бы 30+ с.
     let toml = format!(
         r#"
 engine = "pipeline"
@@ -170,7 +176,7 @@ url = "{base}/radio.mp3"
     let (data, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/data"))
         .await
         .unwrap();
-    let (mut data_tx, mut data_rx) = data.split();
+    let (mut data_tx, data_rx) = data.split();
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     ctl.send(Message::text(
@@ -184,7 +190,7 @@ url = "{base}/radio.mp3"
     );
     let started = tokio::time::Instant::now();
 
-    // «Включи радио» (0.6 с голоса), затем тишина.
+    // Фраза (0.6 с голоса), затем тишина.
     tokio::spawn(async move {
         let mut audio = dotvoice::dsp::tone(440.0, 600, 16_000, 0.3);
         audio.extend(vec![0i16; 16_000 * 2]);
@@ -199,8 +205,11 @@ url = "{base}/radio.mp3"
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     });
+    (rt, ctl, data_rx, log, started)
+}
 
-    // Голос (0x02) с подтверждением, затем EOS 0x03; музыка идёт кадрами 0x04.
+/// Ждать конца ответа (EOS 0x03): (громких кадров голоса 0x02, кадров музыки 0x04, был ли EOS).
+async fn until_voice_end(data_rx: &mut Data) -> (usize, usize, bool) {
     let mut loud_voice = 0usize;
     let mut music_frames = 0usize;
     let mut voice_eos = false;
@@ -222,6 +231,14 @@ url = "{base}/radio.mp3"
             _ => {}
         }
     }
+    (loud_voice, music_frames, voice_eos)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn play_radio_hangs_up_after_confirmation() {
+    let (rt, mut ctl, mut data_rx, log, started) = start_call("Включи радио.", "mc").await;
+    // Голос (0x02) с подтверждением, затем EOS 0x03; музыка идёт кадрами 0x04.
+    let (loud_voice, music_frames, voice_eos) = until_voice_end(&mut data_rx).await;
     let log_now = log.lock().unwrap().clone();
     assert!(voice_eos, "звонок не закончился; лог {log_now:?}");
     assert!(
@@ -289,4 +306,26 @@ url = "{base}/radio.mp3"
         );
         assert_ne!(v["type"], "listen_ack", "новая сессия без слова: {v}");
     }
+}
+
+/// Любая локальная команда, не только музыка: ответ, и трубка сразу, без
+/// окна продолжения (жалоба 10.12: после «дальше» колонка слушала ещё 9 с).
+#[tokio::test(flavor = "multi_thread")]
+async fn plain_command_hangs_up_after_reply() {
+    let (rt, mut ctl, mut data_rx, log, started) =
+        start_call("Поставь таймер на 5 минут.", "cmd").await;
+    let (loud_voice, _, voice_eos) = until_voice_end(&mut data_rx).await;
+    let log_now = log.lock().unwrap().clone();
+    assert!(voice_eos, "звонок не закончился; лог {log_now:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(12),
+        "трубка положена поздно ({:?}): ждали follow_up/idle",
+        started.elapsed()
+    );
+    assert!(loud_voice >= 8, "ответ не прозвучал: {loud_voice}");
+    assert!(log_now.iter().any(|l| l.starts_with("tts:Таймер на")), "{log_now:?}");
+    assert!(!log_now.iter().any(|l| l == "llm"), "{log_now:?}");
+    let close = recv(&mut ctl, |v| v["type"] == "listen_close").await;
+    assert_eq!(close["reason"], "call_end");
+    assert_eq!(rt.journal.list(10)[0].route, "local");
 }

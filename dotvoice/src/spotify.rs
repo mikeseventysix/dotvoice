@@ -53,6 +53,17 @@ pub struct NowTrack {
     pub title: String,
     pub artist: String,
     pub is_playing: bool,
+    /// spotify:track:… (пусто, если Spotify его не дал).
+    pub uri: String,
+}
+
+/// Результат лайка текущего трека.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LikeOutcome {
+    Liked(NowTrack),
+    NothingPlaying,
+    /// 403: у входа нет права user-library-modify, нужен новый вход.
+    NoScope,
 }
 
 struct TokenState {
@@ -75,6 +86,10 @@ pub struct SpotifyClient {
     retry_delay: Duration,
     /// История прослушанного (подключает Runtime).
     history: std::sync::OnceLock<Arc<crate::music_lib::MusicLib>>,
+    /// Последний проверенный трек: (uri, в «Любимых»). None — не узнать
+    /// (нет права user-library-read). Страница спрашивает раз в 5 с, а
+    /// Spotify — только когда трек сменился.
+    liked: std::sync::Mutex<Option<(String, Option<bool>)>>,
 }
 
 impl SpotifyClient {
@@ -138,6 +153,7 @@ impl SpotifyClient {
             ctrl,
             retry_delay: Duration::from_secs(3),
             history: std::sync::OnceLock::new(),
+            liked: std::sync::Mutex::new(None),
         })
     }
 
@@ -386,8 +402,10 @@ impl SpotifyClient {
         let Some(it) = to_item(item, "track") else {
             return Ok(None);
         };
+        let liked = self.is_liked(&it.uri).await;
         Ok(Some(json!({
             "item": it,
+            "liked": liked,
             "is_playing": v.get("is_playing").and_then(|x| x.as_bool()).unwrap_or(false),
             "progress_ms": v.get("progress_ms").and_then(|x| x.as_u64()),
             "device": v.get("device").and_then(|d| d.get("name")).and_then(|x| x.as_str()),
@@ -605,21 +623,99 @@ impl SpotifyClient {
             .get("is_playing")
             .and_then(|x| x.as_bool())
             .unwrap_or(false);
+        let uri = item
+            .get("uri")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
         Ok(Some(NowTrack {
             title,
             artist: artist.unwrap_or_default(),
             is_playing,
+            uri,
         }))
+    }
+
+    /// Лайк того, что играет: «Save Items to Library»
+    /// (PUT /v1/me/library?uris=…, право user-library-modify).
+    pub async fn like_current(&self) -> Result<LikeOutcome> {
+        self.set_liked_current(true).await
+    }
+
+    /// Поставить (`on`) или снять лайк с того, что играет: PUT или DELETE
+    /// /v1/me/library?uris=…. `Liked` — сделано, в обе стороны.
+    pub async fn set_liked_current(&self, on: bool) -> Result<LikeOutcome> {
+        let Some(t) = self.currently_playing().await? else {
+            return Ok(LikeOutcome::NothingPlaying);
+        };
+        if t.uri.is_empty() {
+            return Ok(LikeOutcome::NothingPlaying);
+        }
+        let method = if on { Method::PUT } else { Method::DELETE };
+        let resp = self
+            .api_request(method, "/me/library", &[("uris", &t.uri)], None)
+            .await?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::FORBIDDEN {
+            return Ok(LikeOutcome::NoScope);
+        }
+        if !status.is_success() {
+            bail!("spotify like HTTP {}", status.as_u16());
+        }
+        *self.liked.lock().unwrap() = Some((t.uri.clone(), Some(on)));
+        Ok(LikeOutcome::Liked(t))
+    }
+
+    /// Трек в «Любимых»? GET /v1/me/library/contains?uris=… (право
+    /// user-library-read). None — не узнать: нет права, Spotify не ответил.
+    pub async fn is_liked(&self, uri: &str) -> Option<bool> {
+        if uri.is_empty() {
+            return None;
+        }
+        if let Some((u, v)) = self.liked.lock().unwrap().clone()
+            && u == uri
+        {
+            return v;
+        }
+        let v = match self
+            .api_request(Method::GET, "/me/library/contains", &[("uris", uri)], None)
+            .await
+        {
+            Ok(r) if r.status().is_success() => r
+                .json::<Value>()
+                .await
+                .ok()
+                .and_then(|v| v.get(0).and_then(|x| x.as_bool())),
+            Ok(r) => {
+                tracing::info!(
+                    "{}",
+                    crate::tr!(
+                        "spotify: «в любимых?» HTTP {}: нужен вход с правом user-library-read (tools/spotify-login.py)",
+                        "spotify: \"liked?\" HTTP {}: sign in again with user-library-read (tools/spotify-login.py)",
+                        r.status().as_u16()
+                    )
+                );
+                None
+            }
+            Err(e) => {
+                // Сеть: спросить снова при следующем опросе.
+                tracing::warn!("spotify contains: {e:#}");
+                return None;
+            }
+        };
+        *self.liked.lock().unwrap() = Some((uri.to_string(), v));
+        v
     }
 }
 
-/// Самая маленькая обложка не меньше 64 px (Spotify отдаёт от большой к малой).
+/// Самая маленькая обложка не меньше 128 px (Spotify отдаёт от большой к малой):
+/// на странице обложки 48–72 px, на телефоне это втрое больше точек, и 64 px мылит.
 fn pick_image(v: &Value) -> Option<String> {
     let imgs = v.get("images")?.as_array()?;
     let url = |i: &Value| i.get("url").and_then(|u| u.as_str()).map(str::to_string);
     imgs.iter()
         .rev()
-        .find(|i| i.get("width").and_then(|w| w.as_u64()).unwrap_or(0) >= 64)
+        .find(|i| i.get("width").and_then(|w| w.as_u64()).unwrap_or(0) >= 128)
         .or_else(|| imgs.first())
         .and_then(url)
 }
@@ -993,6 +1089,17 @@ pub async fn run(cfg: SpotifySection, media: Arc<Media>, ctrl: SpotifyControl) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cover_is_sharp_enough_for_a_phone() {
+        let v = json!({"images": [
+            {"url": "big", "width": 640}, {"url": "mid", "width": 300}, {"url": "small", "width": 64}
+        ]});
+        assert_eq!(pick_image(&v).as_deref(), Some("mid"));
+        // Без размеров — первая (самая большая).
+        let v = json!({"images": [{"url": "only"}]});
+        assert_eq!(pick_image(&v).as_deref(), Some("only"));
+    }
 
     #[test]
     fn zeroconf_port_parsing() {

@@ -218,6 +218,9 @@ pub struct AssistantSection {
     /// Ответ кончился вопросом — слушать дольше: человек думает над ответом.
     /// Не короче обычного окна; при обычном окне 0 тоже 0.
     pub follow_up_question_s: u32,
+    /// Модель в этом ходе прочла чужой текст (поиск, MCP): запомнить, забыть,
+    /// дом, сценарий и поиск телефона только по новой просьбе владельца.
+    pub confirm_after_external: bool,
 }
 
 impl Default for AssistantSection {
@@ -234,6 +237,7 @@ impl Default for AssistantSection {
             follow_up_s: 8,
             follow_up: BTreeMap::new(),
             follow_up_question_s: 12,
+            confirm_after_external: true,
         }
     }
 }
@@ -938,6 +942,9 @@ pub struct EdgeSection {
     /// полный контроллер при подготовке).
     pub wake_model: String,
     pub wake_threshold: Option<f64>,
+    /// Сколько клипов звука вокруг срабатываний и почти-срабатываний хранить в
+    /// wake-audio/ (нужна прошивка dot2 с wake_clip). 0 — не записывать.
+    pub wake_clips: usize,
     /// Ключи config, которые пушатся Echo как есть (AEC, громкость и т.п.).
     /// Скопируй из полного контроллера, чтобы Echo звучала так же.
     pub device_config: toml::Table,
@@ -957,6 +964,7 @@ impl Default for EdgeSection {
             listen: "127.0.0.1:8767".into(),
             wake_model: "hey_jarvis_v0.1".into(),
             wake_threshold: None,
+            wake_clips: 0,
             device_config: toml::Table::new(),
             idle_s: 25,
             max_call_s: 900,
@@ -1160,6 +1168,9 @@ pub struct NightSection {
     pub day_volume: Option<u8>,
     /// Ночью не реагировать на слово пробуждения (кнопка работает).
     pub ignore_wake: bool,
+    /// При ignore_wake слово всё-таки проходит, если позвать столько раз подряд
+    /// за 30 с: случайный звук срабатывает раз, а хозяин зовёт снова. 0 = никогда.
+    pub wake_insist: u8,
     /// Ночью не слать оповещения на телефон (кроме «где мой телефон»).
     pub quiet_notify: bool,
     /// Ночью продолжение разговора, секунды (обычно короче дневного).
@@ -1177,6 +1188,7 @@ impl Default for NightSection {
             volume: Some(2),
             day_volume: None,
             ignore_wake: false,
+            wake_insist: 3,
             quiet_notify: true,
             follow_up_s: Some(0),
             alarm_volume: Some(7),
@@ -1567,6 +1579,12 @@ impl Config {
                     bail!(crate::tr!(
                         "[mcp] {n}: url должен начинаться с http:// или https://",
                         "[mcp] {n}: url must start with http:// or https://"
+                    ));
+                }
+                if s.mode == McpMode::Raw && s.allow.is_empty() {
+                    bail!(crate::tr!(
+                        "[mcp] {n}: для mode = \"raw\" нужен allow, список инструментов, которые можно давать модели",
+                        "[mcp] {n}: mode = \"raw\" needs allow, the list of tools the model may use"
                     ));
                 }
             }

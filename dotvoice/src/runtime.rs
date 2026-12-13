@@ -1173,6 +1173,7 @@ impl Runtime {
         if let Some(m) = self.memory.prompt_block() {
             v.push(("Что попросили запомнить", m));
         }
+        v.push(("Внешние данные", crate::tools::EXTERNAL_NOTE.to_string()));
         v.push(("Язык", self.language_rule()));
         v.extend(self.context_parts());
         v
@@ -1457,7 +1458,7 @@ voice = "marin"
         assert!(extras.iter().any(|(h, t)| *h == "Место" && t.contains("Москва")));
         // Realtime-движки (Gemini Live, OpenAI) получают то же самое.
         let live = rt.instructions("Свой");
-        assert!(live.contains("Колонка стоит здесь: Москва") && live.contains("Europe/Moscow"), "{live}");
+        assert!(live.contains("The speaker is here: Москва") && live.contains("Europe/Moscow"), "{live}");
         // Сброс места возвращает и пояс, который пришёл от места.
         let base = rt.base_tz_name.clone();
         rt.set_location(None).unwrap();

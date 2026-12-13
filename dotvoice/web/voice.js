@@ -142,6 +142,12 @@ async function playVoicePreview(opts, btn) {
 // ---------- статус ----------
 
 function renderVoiceStatus(st) {
+  // Имя связки в верхней полосе — из списка связок: подгрузить его один раз,
+  // не дожидаясь, пока откроют «Связки».
+  if (!V.data && !V.asked) {
+    V.asked = true;
+    loadBundles();
+  }
   if (V.data && !V.edit && JSON.stringify(V.data.status) !== JSON.stringify(st)) {
     V.data.status = st;
     renderBundles();

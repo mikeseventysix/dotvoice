@@ -52,6 +52,8 @@ pub enum Intent {
     Music(MusicAction),
     /// «Что играет» / «what's playing».
     NowPlaying,
+    /// «Поставь лайк»: трек, что играет в Spotify, — в «Любимые треки».
+    LikeTrack,
     /// Радио: свой список, затем каталог radio-browser.info, затем Music Assistant.
     PlayRadio {
         query: String,
@@ -91,6 +93,7 @@ impl Intent {
                 | Intent::PlayMusicFor { .. }
                 | Intent::Music(_)
                 | Intent::NowPlaying
+                | Intent::LikeTrack
         )
     }
 
@@ -120,6 +123,49 @@ fn normalize(text: &str) -> String {
 
 fn has(t: &str, words: &[&str]) -> bool {
     words.iter().any(|w| t.contains(w))
+}
+
+/// «Поставь лайк», «лайкни», «мне нравится эта песня», «добавь в любимые»,
+/// «like this song», «add to liked songs».
+fn is_like(t: &str) -> bool {
+    let words: Vec<&str> = t.split_whitespace().collect();
+    if words.iter().any(|w| matches!(*w, "не" | "not"))
+        || has(
+            t,
+            &[
+                "дизлайк", "убери", "сними", "удали", "включи", "unlike", "dislike", "don t",
+                "remove",
+            ],
+        )
+    {
+        return false;
+    }
+    let song = has(t, &["песн", "трек", "композици", "это", "эта", "этот"]);
+    let bare = words.join(" ");
+    has(t, &["лайк"])
+        || (has(t, &["нравится"]) && song)
+        || (has(t, &["сохрани", "запомни"]) && has(t, &["песн", "трек", "композици"]))
+        || (has(t, &["добавь", "добавить"])
+            && has(
+                t,
+                &["любим", "избранн", "понравивш", "в мою музыку", "в медиатек"],
+            ))
+        || matches!(bare.as_str(), "like" | "like it" | "like this")
+        || has(
+            t,
+            &[
+                "like this song",
+                "like this track",
+                "love this song",
+                "love this track",
+                "save this song",
+                "save this track",
+                "liked songs",
+                "add to favorites",
+                "add this to favorites",
+                "add it to favorites",
+            ],
+        )
 }
 
 fn starts(t: &str, words: &[&str]) -> Option<String> {
@@ -773,6 +819,12 @@ pub fn parse(text: &str) -> Option<Intent> {
         return Some(Intent::NowPlaying);
     }
 
+    // Лайк тому, что играет. Снять лайк и «не нравится» колонка не умеет —
+    // такие фразы уходят модели, а не превращаются в лайк.
+    if t.split(' ').count() <= 8 && is_like(&t) {
+        return Some(Intent::LikeTrack);
+    }
+
     // Музыка. «включи свет» и команды умного дома сюда не попадают.
     let music_word = has(
         &t,
@@ -1268,6 +1320,36 @@ mod tests {
         assert_eq!(parse("что играет"), Some(Intent::NowPlaying));
         assert_eq!(parse("что сейчас играет?"), Some(Intent::NowPlaying));
         assert_eq!(parse("what's playing"), Some(Intent::NowPlaying));
+        for like in [
+            "лайк",
+            "Поставь лайк!",
+            "поставь лайк этой песне",
+            "лайкни",
+            "лайкни этот трек",
+            "мне нравится эта песня",
+            "мне нравится этот трек",
+            "сохрани эту песню",
+            "добавь в любимые",
+            "добавь эту песню в избранное",
+            "добавь в понравившиеся",
+            "like this song",
+            "I like this song",
+            "like it",
+            "add this to my liked songs",
+        ] {
+            assert_eq!(parse(like), Some(Intent::LikeTrack), "{like}");
+        }
+        for not_like in [
+            "убери лайк",
+            "дизлайк",
+            "мне не нравится эта песня",
+            "мне нравится погода",
+            "I'd like some music",
+            "I don't like this song",
+            "включи песню лайк",
+        ] {
+            assert_ne!(parse(not_like), Some(Intent::LikeTrack), "{not_like}");
+        }
         assert_eq!(
             parse("поставь таймер на 5 минут").map(|i| i.is_music()),
             Some(false)

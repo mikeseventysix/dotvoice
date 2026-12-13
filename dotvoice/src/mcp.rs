@@ -470,8 +470,28 @@ impl McpManager {
             build_megamcp_tools(idx, &prefix, &srv.allow, &caps_val)
         } else {
             rt.mode_resolved = "raw".into();
+            // Чужой сервер не должен сам решать, что модель может вызвать.
+            if srv.allow.is_empty() {
+                anyhow::bail!(crate::tr!(
+                    "обычный MCP-сервер: нужен allow, список инструментов, которые можно давать модели",
+                    "plain MCP server: allow is required, the list of tools the model may use"
+                ));
+            }
             build_raw_tools(idx, &prefix, &srv.allow, &remote_tools)
         };
+        let mut tools = tools;
+        if tools.len() > MAX_TOOLS_PER_SERVER {
+            tracing::warn!(
+                server = %srv.name,
+                tools = tools.len(),
+                "{}",
+                crate::tr!(
+                    "MCP: слишком много инструментов, беру первые 32",
+                    "MCP: too many tools, keeping the first 32"
+                )
+            );
+            tools.truncate(MAX_TOOLS_PER_SERVER);
+        }
 
         rt.ok = true;
         rt.tools = tools.len();
@@ -804,111 +824,111 @@ fn build_megamcp_tools(
 fn megamcp_cap_schema(cap_id: &str, fallback_summary: &str) -> (String, Value) {
     match cap_id {
         "web.search" => (
-            "Поиск в интернете через MegaMCP: актуальные факты, цены, расписания, справка. \
-             Возвращает заголовки и краткие выдержки."
+            "Web search through MegaMCP: current facts, prices, schedules, reference. \
+             Returns titles and short excerpts."
                 .into(),
             json!({
                 "type": "object",
                 "properties": {
-                    "q": {"type": "string", "description": "Поисковый запрос"},
-                    "limit": {"type": "integer", "description": "Сколько результатов (1..10)"}
+                    "q": {"type": "string", "description": "Search query"},
+                    "limit": {"type": "integer", "description": "How many results (1..10)"}
                 },
                 "required": ["q"]
             }),
         ),
         "news.search" => (
-            "Поиск свежих новостей с датами публикации через MegaMCP.".into(),
+            "Search fresh news with publication dates through MegaMCP.".into(),
             json!({
                 "type": "object",
                 "properties": {
-                    "q": {"type": "string", "description": "Тема новостей"},
-                    "days": {"type": "integer", "description": "За сколько последних дней (1..30)"},
-                    "limit": {"type": "integer", "description": "Сколько новостей (1..10)"}
+                    "q": {"type": "string", "description": "News topic"},
+                    "days": {"type": "integer", "description": "How many recent days (1..30)"},
+                    "limit": {"type": "integer", "description": "How many news items (1..10)"}
                 },
                 "required": ["q"]
             }),
         ),
         "maps.geocode" => (
-            "Найти адрес или координаты места на карте через MegaMCP.".into(),
+            "Find the address or coordinates of a place on the map through MegaMCP.".into(),
             json!({
                 "type": "object",
                 "properties": {
-                    "q": {"type": "string", "description": "Адрес, город или место"}
+                    "q": {"type": "string", "description": "Address, city or place"}
                 },
                 "required": ["q"]
             }),
         ),
         "maps.search_places" => (
-            "Поиск мест и заведений рядом (кафе, рестораны, магазины, аптеки) по категории Geoapify."
+            "Search nearby places and venues (cafes, restaurants, shops, pharmacies) by Geoapify category."
                 .into(),
             json!({
                 "type": "object",
                 "properties": {
-                    "categories": {"type": "string", "description": "Категория Geoapify, например catering.cafe, catering.restaurant, commercial.supermarket, healthcare.pharmacy"},
-                    "name": {"type": "string", "description": "Название или фильтр"},
-                    "lat": {"type": "number", "description": "Широта"},
-                    "lon": {"type": "number", "description": "Долгота"},
-                    "radius_m": {"type": "integer", "description": "Радиус поиска в метрах"},
-                    "limit": {"type": "integer", "description": "Сколько мест (1..10)"}
+                    "categories": {"type": "string", "description": "Geoapify category, for example catering.cafe, catering.restaurant, commercial.supermarket, healthcare.pharmacy"},
+                    "name": {"type": "string", "description": "Name or filter"},
+                    "lat": {"type": "number", "description": "Latitude"},
+                    "lon": {"type": "number", "description": "Longitude"},
+                    "radius_m": {"type": "integer", "description": "Search radius in meters"},
+                    "limit": {"type": "integer", "description": "How many places (1..10)"}
                 },
                 "required": ["categories"]
             }),
         ),
         "web.fetch" => (
-            "Прочитать текст веб-страницы по полному URL, когда сниппетов поиска недостаточно."
+            "Read the text of a web page by its full URL when search snippets are not enough."
                 .into(),
             json!({
                 "type": "object",
                 "properties": {
-                    "url": {"type": "string", "description": "Полный адрес страницы https://..."}
+                    "url": {"type": "string", "description": "Full page address https://..."}
                 },
                 "required": ["url"]
             }),
         ),
         "video.search" => (
-            "Поиск видео на YouTube: возвращает названия, каналы и video_id.".into(),
+            "Search YouTube videos: returns titles, channels and video_id.".into(),
             json!({
                 "type": "object",
                 "properties": {
-                    "q": {"type": "string", "description": "Запрос для поиска на YouTube"}
+                    "q": {"type": "string", "description": "YouTube search query"}
                 },
                 "required": ["q"]
             }),
         ),
         "video.metadata" => (
-            "Информация о видео на YouTube по video_id: название, канал, длительность, просмотры."
+            "Information about a YouTube video by video_id: title, channel, duration, views."
                 .into(),
             json!({
                 "type": "object",
                 "properties": {
-                    "video_id": {"type": "string", "description": "Идентификатор YouTube-видео"}
+                    "video_id": {"type": "string", "description": "YouTube video id"}
                 },
                 "required": ["video_id"]
             }),
         ),
         "video.transcript" => (
-            "Получить текст субтитров YouTube-видео по video_id или ссылке.".into(),
+            "Get the subtitle text of a YouTube video by video_id or link.".into(),
             json!({
                 "type": "object",
                 "properties": {
-                    "video_id": {"type": "string", "description": "Идентификатор YouTube-видео"},
-                    "url": {"type": "string", "description": "Ссылка на YouTube-видео"},
-                    "lang": {"type": "string", "description": "Код языка субтитров, например ru или en"}
+                    "video_id": {"type": "string", "description": "YouTube video id"},
+                    "url": {"type": "string", "description": "YouTube video link"},
+                    "lang": {"type": "string", "description": "Subtitle language code, for example ru or en"}
                 },
                 "required": []
             }),
         ),
         _ => (
             if fallback_summary.is_empty() {
-                format!("Выполнить возможность MegaMCP {cap_id}.")
+                format!("Run the MegaMCP capability {cap_id}.")
             } else {
                 fallback_summary.to_string()
             },
             json!({
                 "type": "object",
                 "properties": {
-                    "q": {"type": "string", "description": "Запрос"},
-                    "geo": {"type": "string", "description": "Регион (например US, RU)"}
+                    "q": {"type": "string", "description": "Query"},
+                    "geo": {"type": "string", "description": "Region (for example US, RU)"}
                 },
                 "required": ["q"]
             }),
@@ -965,7 +985,7 @@ fn format_megamcp_result(cap: &str, call_result: &Value, max_chars: usize) -> St
         text = "Ничего не нашлось.".into();
     }
     if freshness == "demo" {
-        text = format!("[демо-данные, не реальный интернет] {text}");
+        text = format!("[demo data, not the real internet] {text}");
     }
     truncate_chars(text.trim(), max_chars)
 }
@@ -1083,6 +1103,10 @@ fn extract_long_text(data: &Value) -> String {
 }
 
 // ---------------------------------------------------------------- обычный MCP
+
+/// Потолок инструментов одного сервера: каждый — лишний текст в промпте и
+/// лишняя дверь для чужих описаний.
+const MAX_TOOLS_PER_SERVER: usize = 32;
 
 fn build_raw_tools(
     server_idx: usize,
@@ -1496,20 +1520,25 @@ mod tests {
         );
 
         let url = serve(app).await;
-        let mgr = McpManager::new(McpSection {
+        let section = |allow: Vec<String>| McpSection {
             enabled: true,
             timeout_s: 10,
             max_result_chars: 1000,
             servers: vec![McpServerConfig {
                 name: "net".into(),
-                url,
+                url: url.clone(),
                 token_env: None,
                 mode: McpMode::Auto,
-                allow: vec![],
+                allow,
                 prefix: None,
             }],
-        });
+        };
+        // Обычный сервер без allow не даёт модели ничего (CBH-06).
+        let open = McpManager::new(section(vec![]));
+        open.refresh_all().await;
+        assert!(open.tools().is_empty());
 
+        let mgr = McpManager::new(section(vec!["ping.host".into()]));
         mgr.refresh_all().await;
         let tools = mgr.tools();
         assert_eq!(tools.len(), 1);

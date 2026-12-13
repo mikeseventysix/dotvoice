@@ -184,6 +184,9 @@ wake_model = "hey_jarvis_v0.1"   # hey_jarvis_v0.1 | alexa_v0.1 | hey_mycroft_v0
 # Don't lower the threshold much to fix misses: it guards against false wakes. If the
 # word is missed, fix the model (docs/ON-DEVICE.md, "Wake word"); move the threshold
 # only with a margin checked on held-out recordings.
+# Keep this many clips of what the wake model heard around wakes and near misses, in
+# wake-audio/ (needs the dot2 firmware build; tools/wake/README.md). 0 = off.
+# wake_clips = 0
 idle_s = 25
 max_call_s = 900
 lead_periods = 4
@@ -230,6 +233,8 @@ memory_max_chars = 2000
 missed_grace_s = 600             # a timer missed during a restart still rings if at most this late
 follow_up_s = 8                  # after an answer, listen N s more without the wake word (from the end of speech); 0 = off
 follow_up_question_s = 12        # the answer ended with a question: listen longer (not shorter than follow_up_s)
+confirm_after_external = true    # the model read the web or an MCP tool this turn: remember, forget,
+                                 # home control, scenes and find my phone wait for the owner to ask again
 # follow_up = { chatgpt_dot = 0, pipeline = 6 }   # a value per engine
 
 # ---------------------------------------------------------------- budget
@@ -347,6 +352,7 @@ end = "07:00"
 volume = 2                       # 0..10 at the start of the night
 # day_volume = 5                 # 0..10 in the morning; unset = leave it
 ignore_wake = false              # true = at night the speaker doesn't answer the wake word
+wake_insist = 3                  # ...unless called this many times within 30 s (0 = never)
 quiet_notify = true              # no phone notifications at night
 follow_up_s = 0                  # follow-up listening at night
 alarm_volume = 7                 # an alarm louder than the night volume (0..10)
@@ -401,7 +407,7 @@ max_results = 3            # brave
 # name = "megamcp"
 # url = "https://mcp.rabbitmade.com/mcp"
 # token_env = "MEGAMCP_TOKEN"
-# mode = "auto"            # auto | megamcp | raw
+# mode = "auto"            # auto | megamcp | raw (a plain MCP server needs allow = [tool names])
 # # allow = ["web.search", "news.search", "maps.geocode", "maps.search_places", "web.fetch"]
 
 # ---------------------------------------------------------------- scenes

@@ -314,10 +314,10 @@ pub async fn run(cfg: Arc<PipelineConfig>, params: CallParams, io: &mut EngineIo
                         history.drain(..cut);
                     }
                 }
-                // Включили музыку/радио: подтверждение уже в динамике,
+                // Локальная команда или запуск музыки: ответ уже в динамике,
                 // кладём трубку без окна follow_up.
                 if toolbox.take_end_after_reply() {
-                    end_reason = "media_started".into();
+                    end_reason = "command_done".into();
                     break;
                 }
                 if !checking && cand.is_none() && pending.is_none() {
@@ -683,10 +683,10 @@ pub fn echoes_prompt(text: &str, prompt: &str) -> bool {
     t.chars().count() >= 12 && p.contains(&t)
 }
 
-const ASR_NOTE: &str = "Реплики пользователя получены распознаванием речи и могут \
-    содержать ошибки: похожие по звучанию слова, искажённые имена, исполнители и \
-    названия, нет пунктуации. Понимай по смыслу и исправляй очевидное молча; если \
-    смысл неясен — коротко переспроси.";
+const ASR_NOTE: &str = "The user's lines come from speech recognition and may contain \
+    errors: words that sound alike, garbled names, artists and titles, no punctuation. \
+    Understand them by meaning and fix the obvious silently; if the meaning is unclear, \
+    briefly ask again.";
 
 /// Что код дописывает к промпту со страницы «Модель»: (заголовок, текст).
 /// Правило языка для auto сюда не входит — оно зависит от языка хода.
@@ -702,6 +702,7 @@ pub fn prompt_extras(
     if let Some(m) = rt.memory.prompt_block() {
         v.push(("Что попросили запомнить", m));
     }
+    v.push(("Внешние данные", crate::tools::EXTERNAL_NOTE.to_string()));
     if let Some(r) = tags {
         v.push(("Эмоции в голосе", r));
     }
@@ -714,8 +715,8 @@ pub fn prompt_extras(
 pub fn now_note(tz: jiff::tz::TimeZone, tz_name: &str, ts: jiff::Timestamp) -> String {
     let z = ts.to_zoned_datetime(tz);
     format!(
-        "Сейчас {} ({}), часовой пояс {} (UTC{}). Время, дату и день недели \
-         бери отсюда и не ищи их в интернете.",
+        "It is now {} ({}), time zone {} (UTC{}). Take the time, date and day of \
+         the week from here and don't look them up on the internet.",
         z.strftime("%Y-%m-%d %H:%M"),
         z.strftime("%A"),
         tz_name,
@@ -835,6 +836,8 @@ async fn turn_inner(t: Turn, d: &mut Draft) -> Result<(Option<TurnResult>, &'sta
     if user.is_empty() {
         return Ok((None, "empty"));
     }
+    // Новая реплика владельца: прочитанное в прошлых ходах уже не в счёт.
+    toolbox.new_turn();
     let auto = language.is_empty();
     let lang: String = if auto {
         let fb = rt.lang2();
@@ -858,6 +861,9 @@ async fn turn_inner(t: Turn, d: &mut Draft) -> Result<(Option<TurnResult>, &'sta
         );
         d.entry.intent = Some(format!("{intent:?}"));
         let reply = toolbox.run(intent, &lang).await;
+        // Команда — ответ — трубка: окно продолжения после «дальше», «тише»,
+        // таймера и т. п. только ловит музыку и свой голос (жалоба 10.12).
+        toolbox.end_after_reply();
         d.entry.reply = reply.clone();
         // Пустой ответ (отбой): молча, без синтеза.
         if !reply.is_empty() {
@@ -1000,6 +1006,7 @@ async fn turn_inner(t: Turn, d: &mut Draft) -> Result<(Option<TurnResult>, &'sta
         // Цена поиска от провайдера: всё, что сверх модели.
         let search_usd = cost.map(|(m, t)| (t - m).max(0.0));
         if searches > 0 || search_usd.is_some_and(|x| x > 1e-6) {
+            toolbox.mark_external();
             tracing::info!(
                 searches,
                 ?search_usd,
@@ -1192,8 +1199,8 @@ url = "http://example.invalid/r.mp3"
     fn asr_note_in_system_prompt() {
         let rt = rt();
         let mut llm = crate::config::LlmSection::default();
-        assert!(system_prompt(&llm, &rt, "ru", false, None).contains("распознаванием речи"));
+        assert!(system_prompt(&llm, &rt, "ru", false, None).contains("speech recognition"));
         llm.asr_note = false;
-        assert!(!system_prompt(&llm, &rt, "ru", false, None).contains("распознаванием речи"));
+        assert!(!system_prompt(&llm, &rt, "ru", false, None).contains("speech recognition"));
     }
 }

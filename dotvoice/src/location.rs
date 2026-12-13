@@ -54,14 +54,9 @@ impl Location {
     }
 }
 
-/// Блок «Место» в системном промпте.
+/// Блок «Место» в системном промпте (для модели — всегда по-английски).
 pub fn prompt_note(loc: &Location) -> String {
-    crate::tr!(
-        "Колонка стоит здесь: {} (широта {:.4}, долгота {:.4}). Погода, «рядом», \
-         «у нас», местное время и другие местные вопросы — про это место, если \
-         пользователь не назвал другое; город не переспрашивай. Погоду узнавай \
-         инструментом get_weather (для другого города — его параметр place), \
-         а не поиском в интернете.",
+    format!(
         "The speaker is here: {} (latitude {:.4}, longitude {:.4}). Weather, \"nearby\", \
          \"around here\", local time and other local questions are about this place unless \
          the user names another one; do not ask for the city again. Get the weather with \

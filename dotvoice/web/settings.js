@@ -21,6 +21,7 @@ const META = {
   "pipeline.max_utterance_s": { t: $t("Самая длинная фраза"), s: $t("Дольше — фраза обрезается и уходит в распознавание."), unit: $t("с"), step: 1, range: true },
   "pipeline.barge_in": { t: $t("Можно перебивать"), s: $t("Заговорили поверх ответа — колонка приглушает себя, проверяет, что это не её эхо, и обрывает ответ. Выключено — ответ доигрывает, а фраза не теряется: ответ на неё сразу после.") },
   "assistant.local_commands": { t: $t("Быстрые команды без модели"), s: $t("Таймер, громкость, радио, музыка, стоп — сразу, без запроса к модели.") },
+  "assistant.confirm_after_external": { t: $t("Чужой текст не командует"), s: $t("Если модель только что читала интернет или внешний инструмент, «запомни», «забудь», дом, сценарии и поиск телефона она выполнит только после вашей новой просьбы.") },
   "pipeline.stt.prompt": { t: $t("Подсказка распознавателю"), s: $t("Какие слова ждать: имена, исполнители. Пусто — выключена (по умолчанию). Каждое слово подсказки оплачивается при каждой фразе."), prompt: true },
   "pipeline.llm.asr_note": { t: $t("Сказать модели, что текст из распознавания"), s: $t("Модель поправит очевидные ошибки распознавания по смыслу.") },
   "pipeline.llm.system_prompt": { t: $t("Характер и правила"), s: $t("Общий для всех связок: и для сборки из трёх частей, и для Gemini Live и OpenAI Realtime. Длинный промпт — дороже каждый ответ."), area: 14 },
@@ -33,6 +34,7 @@ const META = {
   "night.alarm_volume": { t: $t("Громкость будильника"), s: $t("В любое время суток."), unit: $t("из 10"), step: 1, range: true },
   "night.follow_up_s": { t: $t("Окно после ответа ночью"), s: $t("0 — одна реплика и тишина."), unit: $t("с"), step: 1, range: true, fmt: (v) => (v ? v + $t(" с") : $t("выкл")) },
   "night.ignore_wake": { t: $t("Не слушать слово активации"), s: $t("Ночью отвечает только на кнопку.") },
+  "night.wake_insist": { t: $t("Позвать несколько раз"), s: $t("Если позвать столько раз за полминуты, ответит и ночью. 0 — никогда."), unit: $t("раза"), step: 1, range: true, fmt: (v) => (v ? String(v) : $t("никогда")) },
   "night.quiet_notify": { t: $t("Без уведомлений на телефон"), s: $t("Кроме «где мой телефон».") },
   "budget.enabled": { t: $t("Следить за тратами"), s: $t("При превышении лимита платные связки не используются.") },
   "budget.daily_usd": { t: $t("Лимит в день"), s: $t("В долларах."), unit: "$", step: 0.1 },
@@ -40,10 +42,10 @@ const META = {
 };
 
 const PAGES = {
-  setTalk: ["assistant.follow_up_s", "assistant.follow_up_question_s", "pipeline.silence_ms", "pipeline.vad_rms", "pipeline.max_utterance_s", "pipeline.barge_in", "assistant.local_commands"],
+  setTalk: ["assistant.follow_up_s", "assistant.follow_up_question_s", "pipeline.silence_ms", "pipeline.vad_rms", "pipeline.max_utterance_s", "pipeline.barge_in", "assistant.local_commands", "assistant.confirm_after_external"],
   setRecog: ["pipeline.stt.prompt", "pipeline.llm.asr_note"],
   setModel: ["pipeline.llm.system_prompt", "pipeline.llm.history_messages"],
-  setNight: ["night.enabled", "night.start", "night.end", "night.volume", "night.day_volume", "night.alarm_volume", "night.follow_up_s", "night.ignore_wake", "night.quiet_notify"],
+  setNight: ["night.enabled", "night.start", "night.end", "night.volume", "night.day_volume", "night.alarm_volume", "night.follow_up_s", "night.ignore_wake", "night.wake_insist", "night.quiet_notify"],
   setBudget: ["budget.enabled", "budget.daily_usd", "budget.monthly_usd"],
 };
 

@@ -45,10 +45,10 @@
 
 ## Spotify голосом
 
-Если на колонке есть приёмник Spotify Connect (`docs/MEDIA.ru.md`), команды «включи Queen», «пауза», «продолжи», «дальше», «назад», «что играет» идут через Spotify Web API (`dotvoice/src/spotify.rs`); то же через `POST /api/media`.
+Если на колонке есть приёмник Spotify Connect (`docs/MEDIA.ru.md`), команды «включи Queen», «пауза», «продолжи», «дальше», «назад», «что играет», «поставь лайк» идут через Spotify Web API (`dotvoice/src/spotify.rs`); то же через `POST /api/media`.
 
 1. В кабинете разработчика Spotify создать приложение с redirect URI `http://127.0.0.1:8888/callback` (имя `localhost` Spotify не принимает).
-2. `python3 tools/spotify-login.py`: вход в браузере, `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `SPOTIFY_REFRESH_TOKEN` пишутся в `dotvoice.env` (права 600, значения не печатаются). `--check` проверяет refresh token.
+2. `python3 tools/spotify-login.py`: вход в браузере, `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `SPOTIFY_REFRESH_TOKEN` пишутся в `dotvoice.env` (права 600, значения не печатаются). `--check` проверяет refresh token. Для лайка нужно право `user-library-modify`: если вход был до 10.12.2026, пройти его заново, иначе колонка ответит «нужно заново войти в Spotify».
 3. В `dotvoice.toml`: `[spotify] enabled = true`, `name` — имя колонки в Spotify Connect.
 
 Приёмника нет в релизе. `tools/build-librespot-arm.sh` собирает `librespot`, но Spotify не выдаёт ключи звука новым аккаунтам ни в одной версии librespot (issue #1649); официальный Spotify Soloist работает, но его надо добыть отдельно. Без приёмника: Spotify на телефоне и AirPlay на колонку.

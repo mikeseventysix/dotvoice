@@ -73,11 +73,65 @@ impl EchoMeter {
 }
 
 fn words(s: &str) -> Vec<String> {
-    s.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(|w| translit(w).chars().take(4).collect())
-        .collect()
+    tokens(s, |w| translit(w).chars().take(4).collect())
+}
+
+/// Слова фразы для сравнения с ответом: числа (цифрами или словами) — «#»,
+/// градусы — «°», проценты — «%», подряд идущие числа — одно «#». TTS
+/// читает «8°» как «восемь градусов», и распознаватель пишет то же словами
+/// (09.12.2026: «Сейчас 8°, ясно» → «Восемь градусов. Ясно.», ответ самой себе).
+fn tokens(s: &str, other: impl Fn(&str) -> String) -> Vec<String> {
+    let s = s
+        .to_lowercase()
+        .replace('ё', "е")
+        .replace('°', " ° ")
+        .replace('%', " % ");
+    let mut out: Vec<String> = Vec::new();
+    for w in s.split(|c: char| !(c.is_alphanumeric() || c == '°' || c == '%')) {
+        if w.is_empty() {
+            continue;
+        }
+        let t = if w.chars().all(|c| c.is_ascii_digit()) || is_number_word(w) {
+            "#".to_string()
+        } else if w == "°" || w.starts_with("градус") || w.starts_with("degree") {
+            "°".to_string()
+        } else if w == "%" || w.starts_with("процент") || w.starts_with("percent") {
+            "%".to_string()
+        } else {
+            other(w)
+        };
+        if t == "#" && out.last().is_some_and(|l| l == "#") {
+            continue;
+        }
+        out.push(t);
+    }
+    out
+}
+
+/// Число словом: «восемь», «двадцати», «пятое», «eleven». Строчные, ё → е.
+fn is_number_word(w: &str) -> bool {
+    const EN: &str = "zero one two three four five six seven eight nine ten eleven twelve \
+        thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty \
+        fifty sixty seventy eighty ninety hundred thousand million";
+    // Основы и окончания (падежи и порядковые): «пят» + «ь», «семь» — да, «семья» — нет.
+    const RU: &str = "ноль нул один одн два две двух двум двое три трех трем трое четыр пят \
+        шест сем восем восьм девят десят одиннадцат двенадцат тринадцат четырнадцат пятнадцат \
+        шестнадцат семнадцат восемнадцат девятнадцат двадцат тридцат сорок пятьдесят \
+        пятидесят шестьдесят шестидесят семьдесят семидесят восемьдесят восьмидесят девяност \
+        сто ста двест двухсот трист трехсот четырест четырехсот пятьсот пятисот шестьсот \
+        семьсот восемьсот девятьсот тысяч миллион перв втор трет четверт седьм";
+    const END: &str =
+        "ь и а у е ю я ью ми ей ам ами ах ого ой ому ом ым ых ыми ый ое ая ые ий ье ья";
+    if EN.split(' ').any(|x| x == w) {
+        return true;
+    }
+    RU.split(' ').any(|b| {
+        w.strip_prefix(b).is_some_and(|rest| {
+            // «семья», «пятница», «стол», «дверь» — не числа.
+            (rest.is_empty() || END.split(' ').any(|x| x == rest))
+                && !(b == "сем" && rest.starts_with('ь') && rest.len() > 2)
+        })
+    })
 }
 
 /// Латиница → кириллица грубо: «Tesla» и «Теслу» должны совпасть.
@@ -145,13 +199,7 @@ pub fn is_echo_text(heard: &str, spoken: &[String]) -> bool {
 /// слова целиком и в том же порядке. 08.12.2026 колонка сказала «Я тут. Что
 /// нужно?», услышала «Я тут.» и ответила самой себе.
 pub fn is_verbatim_echo(heard: &str, spoken: &[String]) -> bool {
-    let full = |s: &str| -> Vec<String> {
-        s.to_lowercase()
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .map(String::from)
-            .collect()
-    };
+    let full = |s: &str| tokens(s, |w: &str| w.to_string());
     let h = full(heard);
     // Одно длинное слово — обрывок слова из ответа: «Твердила» из «не
     // подтвердила» (08.12.2026).
@@ -301,6 +349,33 @@ mod tests {
         assert!(!is_echo_text("Да.", &q));
         assert!(!is_echo_text("Нет, давай про погоду", &q));
         assert!(!is_echo_text("включи радио", &[]));
+    }
+
+    #[test]
+    fn numbers_and_units_match_their_spoken_form() {
+        // 09.12.2026: колонка сказала «Сейчас 8°, ясно…», услышала себя
+        // словами и ответила самой себе.
+        let w = s(&["Сейчас 8°, ясно. Днём от 1 до 11°."]);
+        assert!(is_verbatim_echo("Восемь градусов. Ясно.", &w));
+        assert!(is_echo_text("Восемь градусов. Ясно.", &w));
+        assert!(is_echo_text("днём от одного до одиннадцати градусов", &w));
+        let en = s(&["It's 46°F and clear, 20% chance of rain."]);
+        assert!(is_verbatim_echo(
+            "forty six degrees",
+            &s(&["It's 46 degrees and clear."])
+        ));
+        assert!(is_echo_text("twenty percent chance of rain", &en));
+        // Человек отвечает своими словами — не эхо.
+        assert!(!is_verbatim_echo("А завтра что?", &w));
+        assert!(!is_echo_text("Поставь какой-нибудь трек.", &w));
+        let yes = "восемь двадцати пятое одного семь сто eleven двумя";
+        for n in yes.split(' ') {
+            assert!(is_number_word(n), "{n}");
+        }
+        let no = "семья семье пятница стол стоп дверь однако трико сорт";
+        for n in no.split(' ') {
+            assert!(!is_number_word(n), "{n}");
+        }
     }
 
     #[test]

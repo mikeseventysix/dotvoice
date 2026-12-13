@@ -230,6 +230,10 @@ pub async fn run(cfg: Arc<RealtimeConfig>, params: CallParams, io: &mut EngineIo
                         }
                         let _ = io.evt_tx.send(ServerMsg::State { state: "listening".into() }).await;
                     }
+                    "input_audio_buffer.committed" => {
+                        // Новая реплика владельца: прочитанное раньше уже не в этом ходе.
+                        toolbox.new_turn();
+                    }
                     "response.created" => {
                         let _ = io.evt_tx.send(ServerMsg::State { state: "thinking".into() }).await;
                     }

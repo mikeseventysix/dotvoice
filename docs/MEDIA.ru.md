@@ -24,7 +24,7 @@
 | Радио | «включи радио рекорд транс», «включи какое-нибудь техно», «… на 30 минут» | встроенный список, вкладка «Радио», `[[media.radio]]` (.m3u/.pls разворачиваются), каталог radio-browser.info | декодер symphonia: mp3, AAC, m4a, ogg/vorbis → 48 кГц моно, музыкальные кадры 0x04 | URL плееру EchoMuse (`em_player.play`) |
 | Подкасты | «включи подкаст …» (последний выпуск) | `[[media.podcasts]]` url = RSS | так же | так же |
 | Звуки для сна | «шум дождя на час», «белый шум», «стоп» | `sleep_minutes`, `sound_gain`, `fade_s` | синтез на колонке: white, pink, brown, rain, ocean, fan | WAV с `/media/sound/{kind}`; нужен `[media] public_url` |
-| Ночной режим | — | `[night]` start, end, volume, day_volume, ignore_wake, quiet_notify, follow_up_s, alarm_volume | да | да (громкость будильника через хук) |
+| Ночной режим | — | `[night]` start, end, volume, day_volume, ignore_wake, wake_insist, quiet_notify, follow_up_s, alarm_volume | да | да (громкость будильника через хук) |
 | Дослушивание | вопрос сразу после ответа без слова | `[assistant] follow_up_s`, `follow_up = { движок = N }` | да | хук держит сессию `follow_up_s` + 1.2 с |
 | Сценарии | фраза из `phrases` | `[[scenes]]`: volume → say → weather → calendar → ha → radio/podcast/sound | да | да |
 | Кольцо | — | `[led]` missed, timer_running, night, errors | `led_anim` | `led_anim`, если колонка умеет и не слушает |
@@ -94,14 +94,14 @@
 3. «Стоп» глушит AirPlay до следующей паузы на телефоне, чтобы он не включился сам.
 4. edge: `command = "/data/local/bin/shairport-sync"` — dotvoice запускает и перезапускает его; он умирает вместе с dotvoice. Порты: TCP 5000, UDP 6001–6011 (`DV_FW_TCP`, `DV_FW_UDP` в `dotvoice.env`), mDNS 5353 (emOS пропускает).
 5. serve: `docker compose -f docker-compose.yml -f airplay/docker-compose.airplay.yml up -d`; в конфиге `pipe = "/pipe/airplay"`, `device`, `[media] public_url`.
-6. Сборка под Echo: `tools/build-airplay-arm.sh` (zig, статически: popt, libconfig, mbedtls; без ALSA, Avahi, D-Bus; встроенный mDNS tinysvcmdns). Результат 0.78 МБ.
+6. Сборка под Echo: `tools/build-airplay-arm.sh` (zig, статически: popt, libconfig, mbedtls; без ALSA, Avahi, D-Bus; встроенный mDNS tinysvcmdns). Результат 0.78 МБ. Заплатка `tools/patches/shairport-sync-mbedtls3-sign.patch` (исправление апстрима 0ed6b5de08): без неё 4.3.7 с mbedTLS 3 неверно подписывает Apple-Challenge, и iPhone и Mac пишут «Could not connect to Echo».
 
 ## Spotify (на колонке)
 
 1. Приёмник Spotify Connect (официальный `Spotify Soloist` + `libpulse.so.0` FIFO-прослойка или `librespot`) пишет PCM s16le 44.1 кГц стерео в отдельный fifo `[spotify] pipe`.
 2. dotvoice использует тот же код чтения fifo, что и AirPlay (`airplay::run_fifo`): данные пошли — старт потока «Spotify» на музыкальной плоскости 0x04, тишина дольше `idle_s` — конец. Слово пробуждения приглушает Spotify (`duck`) так же, как AirPlay и радио.
 3. **Правило AirPlay и Spotify одновременно:** играет тот, кто начал позже. Запуск нового потока увеличивает `run_id` в `Media`, и предыдущий источник автоматически уступает до паузы.
-4. Голосовое управление («включи Queen», «пауза», «продолжи», «дальше», «назад», «что играет») идёт через Spotify Web API (`dotvoice/src/spotify.rs`); подробнее — `docs/MUSIC.ru.md`.
+4. Голосовое управление («включи Queen», «пауза», «продолжи», «дальше», «назад», «что играет», «поставь лайк») идёт через Spotify Web API (`dotvoice/src/spotify.rs`); подробнее — `docs/MUSIC.ru.md`.
 
 ## Apple Music
 

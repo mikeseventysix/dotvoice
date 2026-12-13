@@ -200,6 +200,7 @@ pub fn router(rt: Arc<Runtime>, token: String) -> Router {
         .route("/api/music/search", get(music_search))
         .route("/api/music/play", axum::routing::post(music_play))
         .route("/api/music/now", get(music_now))
+        .route("/api/music/like", axum::routing::post(music_like))
         .route(
             "/api/music/history",
             get(music_history).delete(music_history_delete),
@@ -1633,6 +1634,37 @@ async fn music_now(State(ctx): State<Ctx>) -> Response {
     };
     match sp.now_item().await {
         Ok(v) => Json(json!({"now": v, "media": ctx.rt.media.now()})).into_response(),
+        Err(e) => upstream(e),
+    }
+}
+
+/// Лайк того, что играет в Spotify, со страницы: {"on": true} — поставить,
+/// false — снять.
+async fn music_like(State(ctx): State<Ctx>, Json(body): Json<Value>) -> Response {
+    use crate::spotify::LikeOutcome;
+    let sp = match spotify_or_err(&ctx.rt) {
+        Ok(sp) => sp,
+        Err(r) => return r,
+    };
+    let on = body.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+    match sp.set_liked_current(on).await {
+        Ok(LikeOutcome::Liked(t)) => {
+            tracing::info!("spotify: {} {}", if on { "liked" } else { "unliked" }, t.uri);
+            Json(json!({"liked": on, "uri": t.uri, "title": t.title, "artist": t.artist}))
+                .into_response()
+        }
+        Ok(LikeOutcome::NothingPlaying) => bad(crate::trs!(
+            "в Spotify сейчас ничего не играет",
+            "nothing is playing in Spotify"
+        )),
+        Ok(LikeOutcome::NoScope) => (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": crate::trs!(
+                "Spotify не даёт ставить лайки: войдите заново (tools/spotify-login.py)",
+                "Spotify doesn't allow likes yet: sign in again (tools/spotify-login.py)"
+            )})),
+        )
+            .into_response(),
         Err(e) => upstream(e),
     }
 }

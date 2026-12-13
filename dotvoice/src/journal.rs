@@ -4,7 +4,10 @@
 //!
 //! Файлы в [assistant] state_dir:
 //! - `journal.jsonl` — по строке на ход, хранятся последние `max_entries`;
-//! - `journal-audio/<id>.wav` — звук фразы (16 кГц моно), последние `keep_audio`.
+//! - `journal-audio/<id>.wav` — звук фразы (16 кГц моно), последние `keep_audio`;
+//! - `wakes.jsonl` — срабатывания слова активации;
+//! - `wake-audio/<at>.wav` — звук вокруг срабатываний и почти-срабатываний от
+//!   прошивки dot2, последние `[edge] wake_clips`.
 
 use crate::config::JournalSection;
 use crate::dsp;
@@ -17,6 +20,7 @@ use std::time::Instant;
 
 pub const FILE: &str = "journal.jsonl";
 pub const AUDIO_DIR: &str = "journal-audio";
+pub const WAKE_AUDIO_DIR: &str = "wake-audio";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Entry {
@@ -136,7 +140,7 @@ impl Journal {
             let (d, id, keep) = (d.clone(), e.id, self.cfg.keep_audio);
             crate::state::background(move || {
                 if let Some(wav) = wav {
-                    save_audio(&d, id, &wav, keep);
+                    save_capped(&d.join(AUDIO_DIR), id, &wav, keep);
                 }
                 write();
             });
@@ -209,10 +213,93 @@ impl Journal {
     }
 }
 
-/// Звук фразы и чистка: оставить `keep` последних по номеру.
-fn save_audio(d: &std::path::Path, id: u64, wav: &[u8], keep: usize) {
-    let dir = d.join(AUDIO_DIR);
-    if std::fs::create_dir_all(&dir).is_err() {
+pub const WAKES: &str = "wakes.jsonl";
+/// wakes.jsonl больше этого переписывается последней половиной (~5000 строк в 1 МБ).
+const WAKES_MAX_BYTES: u64 = 1 << 20;
+
+/// Срабатывание слова активации: оценка от Echo и что колонка с ним сделала.
+/// По wakes.jsonl и journal.jsonl проверяют модель и порог: настоящее
+/// срабатывание — за ним следует фраза, ложное — пустой или короткий ход.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Wake {
+    /// Unix, мс.
+    pub at: i64,
+    pub score: f64,
+    pub threshold: f64,
+    /// Шум комнаты (RMS) по оценке Echo.
+    pub floor: f64,
+    /// Слово прозвучало поверх звука колонки (порог barge-in).
+    pub barge: bool,
+    /// call | in_call | night | assistant_off | ring_dismissed — что сделала
+    /// колонка; near — почти-срабатывание (оценка от 0.3 до порога), clip — звук
+    /// срабатывания, записанного строкой раньше.
+    pub action: String,
+    /// Модель слова ([edge] wake_model).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    /// Файл звука в wake-audio/: 2 с до оценённого кадра и 0.5 с после.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub clip: String,
+    /// Где в клипе кончается оценённый кадр, мс.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset_ms: i64,
+}
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
+}
+
+impl Journal {
+    /// Дописать срабатывание в wakes.jsonl (если журнал включён и есть папка).
+    pub fn wake(&self, w: &Wake) {
+        let Some(d) = self.dir.clone() else { return };
+        let line = serde_json::to_string(w).unwrap_or_default();
+        crate::state::background(move || append_capped(&d.join(WAKES), &line, WAKES_MAX_BYTES));
+    }
+
+    /// Клип от прошивки: звук в wake-audio/<at>.wav (остаются `keep` последних)
+    /// и строка `w` в wakes.jsonl.
+    pub fn wake_clip(&self, mut w: Wake, wav: Vec<u8>, keep: usize) {
+        let Some(d) = self.dir.clone() else { return };
+        w.clip = format!("{}.wav", w.at);
+        let line = serde_json::to_string(&w).unwrap_or_default();
+        let id = w.at.max(0) as u64;
+        crate::state::background(move || {
+            save_capped(&d.join(WAKE_AUDIO_DIR), id, &wav, keep);
+            append_capped(&d.join(WAKES), &line, WAKES_MAX_BYTES);
+        });
+    }
+}
+
+/// Дописать строку; файл больше `max` байт сначала обрезается до последней половины.
+fn append_capped(path: &std::path::Path, line: &str, max: u64) {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > max)
+        && let Ok(s) = std::fs::read_to_string(path)
+    {
+        let cut = s.len() / 2;
+        let from = s[cut..].find('\n').map_or(s.len(), |i| cut + i + 1);
+        let _ = std::fs::write(path, &s[from..]);
+    }
+    let r = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut f| writeln!(f, "{line}"));
+    if let Err(err) = r {
+        tracing::warn!(
+            "{}",
+            crate::tr!(
+                "журнал: не записать {}: {err}",
+                "journal: cannot write {}: {err}",
+                path.display()
+            )
+        );
+    }
+}
+
+/// Звук `<id>.wav` в папку `dir` и чистка: оставить `keep` последних по номеру.
+fn save_capped(dir: &std::path::Path, id: u64, wav: &[u8], keep: usize) {
+    if std::fs::create_dir_all(dir).is_err() {
         return;
     }
     if let Err(e) = std::fs::write(dir.join(format!("{id}.wav")), wav) {
@@ -318,6 +405,77 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn wakes_are_appended_and_capped() {
+        let d = tmp("wakes");
+        let j = Journal::new(cfg(3, 0), Some(d.clone()));
+        let w = Wake {
+            at: 1,
+            score: 0.95,
+            threshold: 0.9,
+            action: "call".into(),
+            ..Default::default()
+        };
+        j.wake(&w);
+        j.wake(&Wake { at: 2, ..w.clone() });
+        let s = std::fs::read_to_string(d.join(WAKES)).unwrap();
+        let got: Vec<Wake> = s
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], w);
+        // Предел: файл обрезается до последней половины целыми строками.
+        let p = d.join("cap.jsonl");
+        for i in 0..100 {
+            append_capped(&p, &format!("{{\"n\":{i}}}"), 400);
+        }
+        let s = std::fs::read_to_string(&p).unwrap();
+        assert!(s.len() <= 400 + 20, "{}", s.len());
+        assert!(
+            s.ends_with("{\"n\":99}\n") && s.starts_with("{\"n\":"),
+            "{s}"
+        );
+        // Выключенный журнал ничего не пишет.
+        let off = tmp("wakes-off");
+        let j = Journal::new(
+            JournalSection {
+                enabled: false,
+                ..cfg(3, 0)
+            },
+            Some(off.clone()),
+        );
+        j.wake(&w);
+        assert!(!off.join(WAKES).exists());
+    }
+
+    #[test]
+    fn wake_clips_are_saved_and_capped() {
+        let d = tmp("wake-clips");
+        let j = Journal::new(cfg(3, 0), Some(d.clone()));
+        let w = Wake {
+            score: 0.42,
+            threshold: 0.9,
+            action: "near".into(),
+            offset_ms: 2000,
+            ..Default::default()
+        };
+        for at in [10, 20, 30] {
+            j.wake_clip(Wake { at, ..w.clone() }, b"RIFF".to_vec(), 2);
+        }
+        let mut files: Vec<String> = std::fs::read_dir(d.join(WAKE_AUDIO_DIR))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        assert_eq!(files, ["20.wav", "30.wav"]);
+        let s = std::fs::read_to_string(d.join(WAKES)).unwrap();
+        let last: Wake = serde_json::from_str(s.lines().last().unwrap()).unwrap();
+        assert_eq!(last.clip, "30.wav");
+        assert_eq!(last.offset_ms, 2000);
+        assert_eq!(s.lines().count(), 3);
     }
 
     #[test]

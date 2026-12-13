@@ -12,8 +12,9 @@ Media.start(src, kind, title, minutes):
     задача: produce(src) → канал 4 → fader → канал → edge.music_loop
       produce: Sound → генератор шума; Url → HTTP → spawn_blocking декодер (symphonia);
                radio → produce_url в цикле переподключений; Live (AirPlay/Spotify fifo)
-      fader: Leveler(MUSIC, поправка из loudness.json, кроме звуков сна и AirPlay)
-             запомнить поправку раз в 5 мин и в конце; sleep_gain (затухание fade_s);
+      fader: Leveler(MUSIC, замеренная поправка из levels.json — постоянная; нет её —
+             замер 60 с, затем поправка один раз и в levels.json; кроме звуков сна и AirPlay);
+             sleep_gain (затухание fade_s);
              через 3 с после срабатывания таймера сна — конец
     конец задачи → finished(run_id) → stop, если run_id всё ещё наш
   событие Media{play, run_id} → edge

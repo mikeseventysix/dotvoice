@@ -1238,3 +1238,25 @@ async fn config_api_shows_layers_without_secrets() {
     assert_eq!(v["bundles"]["primary"]["engine"], "mock");
     assert!(v["runtime"]["mode_on"].is_boolean());
 }
+
+/// Раздел открывается по адресу `#имя`; элемент с таким же id браузер
+/// прокрутит к себе, и страница откроется не с начала (было у «Радио» и «Трат»).
+#[test]
+fn no_element_id_is_a_section_name() {
+    let html = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/index.html")).unwrap();
+    let attr = |name: &str| -> Vec<String> {
+        let pat = format!("{name}=\"");
+        html.match_indices(&pat)
+            .map(|(i, _)| {
+                let rest = &html[i + pat.len()..];
+                rest[..rest.find('"').unwrap()].to_string()
+            })
+            .collect()
+    };
+    let tabs = attr("data-tab");
+    assert!(tabs.len() >= 10, "sections not found: {tabs:?}");
+    let ids = attr(" id");
+    for t in &tabs {
+        assert!(!ids.contains(t), "id=\"{t}\" is also a section name");
+    }
+}

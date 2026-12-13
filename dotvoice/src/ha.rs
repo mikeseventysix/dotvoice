@@ -56,13 +56,13 @@ impl HomeAssistant {
     fn function_body() -> Value {
         json!({
             "name": TOOL_NAME,
-            "description": "Управление умным домом через Home Assistant: свет, розетки, \
-                климат, шторы, сценарии, а также вопросы о состоянии устройств и датчиков. \
-                Передай команду пользователя одной короткой фразой.",
+            "description": "Smart home control through Home Assistant: lights, plugs, \
+                climate, blinds, scenes, and questions about the state of devices and sensors. \
+                Pass the user's command as one short phrase in the user's language.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "command": {"type": "string", "description": "Команда, например «выключи свет на кухне»"}
+                    "command": {"type": "string", "description": "The command, for example \"turn off the kitchen light\""}
                 },
                 "required": ["command"]
             }

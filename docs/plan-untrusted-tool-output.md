@@ -1,6 +1,13 @@
 # Недоверенный вывод инструментов (CBH-06): записка о дизайне
 
-Статус: только дизайн, не реализовано. Решение по аудиту 08.12.2026: записка без кода.
+Статус: реализовано 12.12.2026, коммит 34df608. Отличия от записки:
+- `home_assistant` закрыт после чужого текста целиком: команда — свободный текст, домен по ней
+  не узнать.
+- `get_weather` в рамку не берётся: это наш текст из чисел Open-Meteo.
+- Поиск на стороне модели (Claude, OpenRouter, Google Search в Gemini) тоже ставит метку.
+- Сброс метки: конвейер — новая реплика, OpenAI Realtime — `input_audio_buffer.committed`,
+  Gemini Live — `turnComplete`.
+- Тесты: `dotvoice/tests/untrusted.rs`, `mcp::tests::standard_sessioned_sse_mcp_server`.
 
 ## Проблема
 

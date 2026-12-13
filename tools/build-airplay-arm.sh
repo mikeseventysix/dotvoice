@@ -5,6 +5,7 @@
 # Нужно: python3 -m pip install ziglang; autoconf automake libtool make pkg-config git curl.
 # Результат: $W/out/bin/shairport-sync (~1.5 МБ после strip).
 set -eu
+HERE=$(cd "$(dirname "$0")" && pwd)
 W=${SPS_ARM_DIR:-/tmp/sps-arm}
 SPS_TAG=${SPS_TAG:-4.3.7}
 mkdir -p "$W/out" "$W/src"
@@ -56,6 +57,11 @@ if [ ! -f "$W/out/lib/libmbedtls.a" ]; then
   cp mbedtls/library/*.a "$W/out/lib/" && cp -r mbedtls/include/mbedtls mbedtls/include/psa "$W/out/include/"
 fi
 cd sps
+# 4.3.7 с mbedTLS 3 подписывает Apple-Challenge открытым ключом: iPhone и Mac
+# пишут «Could not connect». Заплатка — исправление из апстрима (0ed6b5de08).
+P="$HERE/patches/shairport-sync-mbedtls3-sign.patch"
+if git apply --check "$P" 2>/dev/null; then git apply "$P"
+else git apply -R --check "$P" || { echo "заплатка не ложится: $P" >&2; exit 1; }; fi
 [ -x configure ] || autoreconf -fi
 [ -f Makefile ] && make distclean >/dev/null 2>&1 || true
 ./configure --host=arm-linux-musleabihf --prefix="$W/out" --sysconfdir=/data/local/etc/dotvoice \

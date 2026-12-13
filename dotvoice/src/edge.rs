@@ -38,6 +38,8 @@ use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
 const MIC_HEADER: usize = 3; // [0x01][seq u16]
 const SESSION_HEADER: usize = 7; // [0x07][session u32][seq u16]
+/// Клип прошивки dot2: [0x40][u32 BE длина заголовка][JSON][S16LE моно].
+const WAKE_CLIP: u8 = 0x40;
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// Echo шлёт WS ping/pong каждые 20 с: тишина дольше = мёртвый сокет.
 const READ_IDLE: Duration = Duration::from_secs(60);
@@ -82,6 +84,29 @@ fn missed_led() -> Value {
 /// Дольше — долгое нажатие (разговор даже при музыке).
 const LONG_PRESS: Duration = Duration::from_millis(600);
 
+/// Окно, в котором считаются ночные зовы ([night] wake_insist).
+const NIGHT_INSIST_WINDOW: Duration = Duration::from_secs(30);
+
+/// Ночью при ignore_wake: ещё один зов в `calls`. true = позвали `need` раз за
+/// NIGHT_INSIST_WINDOW, пора ответить (счёт начинается заново). `need` 0 = никогда.
+fn night_insist(calls: &mut Vec<Instant>, now: Instant, need: u8) -> bool {
+    calls.retain(|t| now.duration_since(*t) < NIGHT_INSIST_WINDOW);
+    calls.push(now);
+    if need > 0 && calls.len() >= need as usize {
+        calls.clear();
+        return true;
+    }
+    false
+}
+
+/// Короткий тусклый знак кольцом: слово услышано, но колонка не отвечает
+/// (ночь — фиолетовый, ассистент выключен — красный). Гаснет сам.
+fn ignored_wake_led(why: &str) -> Value {
+    let c = if why == "night" { [40, 0, 110] } else { [90, 0, 0] };
+    json!({"type": "led_anim", "anim": {
+        "pattern": "pulse", "colors": [c], "periodMs": 1200, "ttlSec": 2}})
+}
+
 #[derive(Default)]
 struct DeviceState {
     device_id: String,
@@ -101,6 +126,8 @@ struct DeviceState {
     device_level: Option<u8>,
     /// Кнопки корпуса ниже порога Echo.
     buttons: crate::volume::ButtonTracker,
+    /// Прошивка с volume_low: кнопки сами ходят ниже порога, догадки не нужны.
+    volume_low: bool,
     /// Echo объявила audio_mix: музыка на своей плоскости 0x04.
     audio_mix: bool,
     /// Текущий запуск медиа (Media run_id). Другой run_id = цикл музыки выходит.
@@ -116,6 +143,8 @@ struct DeviceState {
     data_identified: bool,
     /// Когда нажали кнопку (down=true); по отпусканию считаем длительность.
     button_down: Option<Instant>,
+    /// Ночные зовы, которые колонка пропустила ([night] wake_insist).
+    night_calls: Vec<Instant>,
 }
 
 struct ActiveCall {
@@ -235,6 +264,31 @@ where
         Ok(None) => Ok(None),
         Ok(Some(m)) => Ok(Some(m?)),
     }
+}
+
+/// Заголовок клипа прошивки dot2 (device/internal/client/wakeclip.go).
+#[derive(Debug, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct WakeClip {
+    kind: String,
+    score: f64,
+    threshold: f64,
+    #[serde(default)]
+    barge: bool,
+    rate: u32,
+    #[serde(default)]
+    offset_ms: i64,
+    #[serde(default)]
+    age_ms: i64,
+}
+
+/// Кадр WAKE_CLIP: заголовок и звук; None, если кадр битый.
+fn parse_wake_clip(b: &[u8]) -> Option<(WakeClip, &[u8])> {
+    let n = u32::from_be_bytes(b.get(1..5)?.try_into().ok()?) as usize;
+    let hdr = b.get(5..5usize.checked_add(n)?)?;
+    let pcm = &b[5 + n..];
+    let clip: WakeClip = serde_json::from_slice(hdr).ok()?;
+    (clip.rate > 0 && !pcm.is_empty() && pcm.len() % 2 == 0).then_some((clip, pcm))
 }
 
 fn level(pcm: &[i16]) -> f32 {
@@ -387,15 +441,26 @@ impl Edge {
                     let session = v.get("session").and_then(|s| s.as_u64()).map(|s| s as u32);
                     // Оценка слова, порог, шум и «играла ли колонка»: по ним
                     // подбирают порог (ложные срабатывания, docs/listening.md EchoMuse).
+                    let num = |k: &str| v.get(k).and_then(|x| x.as_f64()).unwrap_or(-1.0);
+                    let wake = crate::journal::Wake {
+                        at: jiff::Timestamp::now().as_millisecond(),
+                        score: num("score"),
+                        threshold: num("threshold"),
+                        floor: num("floor"),
+                        barge: v.get("barge").and_then(|x| x.as_bool()).unwrap_or(false),
+                        action: String::new(),
+                        model: self.cfg.wake_model.clone(),
+                        ..Default::default()
+                    };
                     tracing::info!(
-                        score = v.get("score").and_then(|x| x.as_f64()).unwrap_or(-1.0),
-                        threshold = v.get("threshold").and_then(|x| x.as_f64()).unwrap_or(-1.0),
-                        floor = v.get("floor").and_then(|x| x.as_f64()).unwrap_or(-1.0),
-                        barge = v.get("barge").and_then(|x| x.as_bool()).unwrap_or(false),
+                        score = wake.score,
+                        threshold = wake.threshold,
+                        floor = wake.floor,
+                        barge = wake.barge,
                         ?session,
                         "edge: wake"
                     );
-                    self.clone().on_wake(session).await;
+                    self.clone().on_wake(session, wake).await;
                 }
                 "button" => self.clone().on_button(&v).await,
                 "listen_state" => {
@@ -497,7 +562,18 @@ impl Edge {
             let mut d = self.dev.lock().await;
             d.device_id = id.clone();
             d.audio_mix = caps.contains(&"audio_mix");
+            d.volume_low = caps.contains(&"volume_low");
             d.local_wake = false;
+        }
+        let clips = self.cfg.wake_clips > 0;
+        if clips && !caps.contains(&"wake_clip") {
+            tracing::warn!(
+                "{}",
+                crate::tr!(
+                    "edge: прошивка без wake_clip — звук срабатываний не записывается",
+                    "edge: firmware without wake_clip — wake audio is not recorded"
+                )
+            );
         }
         if !caps.contains(&"audio_mix") {
             tracing::warn!(
@@ -511,7 +587,11 @@ impl Edge {
         self.send_control(json!({
             "type": "ack",
             "device_id": id,
-            "features": ["listen_session", "output_chain"]
+            "features": if clips {
+                json!(["listen_session", "output_chain", "wake_clip"])
+            } else {
+                json!(["listen_session", "output_chain"])
+            }
         }))
         .await;
         let mut cfg = serde_json::to_value(&self.cfg.device_config).unwrap_or(json!({}));
@@ -595,25 +675,48 @@ impl Edge {
         }
     }
 
-    async fn on_wake(self: Arc<Self>, session: Option<u32>) {
+    /// Срабатывание слова. `wake` (оценка от Echo) пишется в wakes.jsonl
+    /// вместе с тем, что колонка сделала: см. crate::journal::Wake.
+    async fn on_wake(self: Arc<Self>, session: Option<u32>, mut wake: crate::journal::Wake) {
         // Звенит будильник или ассистент выключен: слово только гасит/игнорируется.
         let ringing = self.stop_ring().await;
         self.clear_missed().await;
-        let night_off = self.rt.cfg.night.ignore_wake && self.rt.is_night();
+        let mut night_off = self.rt.cfg.night.ignore_wake && self.rt.is_night();
+        if night_off && !ringing && self.rt.mode_on() {
+            let need = self.rt.cfg.night.wake_insist;
+            let now = Instant::now();
+            if night_insist(&mut self.dev.lock().await.night_calls, now, need) {
+                night_off = false;
+                tracing::info!(
+                    "{}",
+                    crate::tr!(
+                        "edge: ночь, но позвали {} раза подряд — отвечаю",
+                        "edge: night, but called {} times in a row — answering",
+                        need
+                    )
+                );
+            }
+        }
         if ringing || !self.rt.mode_on() || night_off {
+            let why = if ringing {
+                "ring_dismissed"
+            } else if night_off {
+                "night"
+            } else {
+                "assistant_off"
+            };
+            wake.action = why.into();
+            self.rt.journal.wake(&wake);
             if let Some(s) = session {
-                let why = if ringing {
-                    "ring_dismissed"
-                } else if night_off {
-                    "night"
-                } else {
-                    "assistant_off"
-                };
                 self.send_control(json!({"type": "listen_close", "session": s, "reason": why}))
                     .await;
             }
-            self.send_control(json!({"type": "led_anim", "anim": {"pattern": "off"}}))
-                .await;
+            if why != "ring_dismissed" && self.rt.cfg.led.enabled {
+                self.send_control(ignored_wake_led(why)).await;
+            } else {
+                self.send_control(json!({"type": "led_anim", "anim": {"pattern": "off"}}))
+                    .await;
+            }
             return;
         }
         // Звонок как раз кладётся (кнопка, конец): дождаться и начать новый.
@@ -625,6 +728,8 @@ impl Edge {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let in_call = self.dev.lock().await.call.is_some();
+        wake.action = (if in_call { "in_call" } else { "call" }).into();
+        self.rt.journal.wake(&wake);
         if in_call {
             // Wake во время звонка = «замолчи». Сессию сразу закрываем.
             if let Some(s) = session {
@@ -677,7 +782,11 @@ impl Edge {
                 return;
             }
             let prev = prev.unwrap_or(ours);
-            let verdict = d.buttons.on_press(prev, level, now);
+            let verdict = if d.volume_low {
+                crate::volume::ButtonVerdict::Accept
+            } else {
+                d.buttons.on_press(prev, level, now)
+            };
             let target = match verdict {
                 crate::volume::ButtonVerdict::Accept => level,
                 crate::volume::ButtonVerdict::Set(l) => l,
@@ -1118,11 +1227,12 @@ impl Edge {
         tokio::spawn(async move {
             let cfg = &edge.cfg;
             let mut pacer = Pacer::new(cfg.jitter_ms);
-            // Голос ассистента к одному уровню; поправка запоминается по движку.
+            // Голос ассистента к одному уровню: первый ответ движка меряется,
+            // поправка запоминается по движку и дальше постоянная.
             let voice_key = format!("voice:{}", edge.rt.cfg.engine.as_str());
             let mut voice_lev = crate::loudness::Leveler::new(
                 crate::loudness::VOICE,
-                crate::loudness::remembered(&edge.rt.state, &voice_key),
+                crate::loudness::start(&edge.rt.state, &voice_key),
             );
             let started = Instant::now();
             let mut sent = 0usize;
@@ -1247,13 +1357,13 @@ impl Edge {
                 }
             };
             edge.send_data(vec![pacer::SPEAKER_EOS]).await;
-            if let Some(input) = voice_lev.input_db() {
-                crate::loudness::remember(&edge.rt.state, &voice_key, voice_lev.gain_db());
+            if let Some(g) = voice_lev.take_fixed() {
+                crate::loudness::remember(&edge.rt.state, &voice_key, g);
                 tracing::info!(
-                    input_db = input,
-                    gain_db = voice_lev.gain_db(),
+                    input_db = voice_lev.input_db(),
+                    gain_db = g,
                     "{}",
-                    crate::tr!("edge: уровень голоса", "edge: voice level")
+                    crate::tr!("edge: уровень голоса замерен", "edge: voice level measured")
                 );
             }
             let _ = stop_tx.send(true);
@@ -1275,6 +1385,34 @@ impl Edge {
         if let Some(c) = self.dev.lock().await.call.as_mut() {
             c.beam_locked = false;
         }
+    }
+
+    /// Клип от прошивки dot2: звук вокруг срабатывания (строка clip после
+    /// записанного срабатывания) или почти-срабатывания (near).
+    fn on_wake_clip(&self, b: &[u8]) {
+        let keep = self.cfg.wake_clips;
+        let Some((clip, pcm)) = parse_wake_clip(b).filter(|_| keep > 0) else {
+            return;
+        };
+        let at = jiff::Timestamp::now().as_millisecond() - clip.age_ms.max(0);
+        tracing::debug!(
+            kind = clip.kind,
+            score = clip.score,
+            ms = pcm.len() as u64 * 500 / clip.rate as u64,
+            "edge: wake clip"
+        );
+        let wav = crate::dsp::wav_encode(&crate::proto::pcm_from_le(pcm), clip.rate);
+        let w = crate::journal::Wake {
+            at,
+            score: clip.score,
+            threshold: clip.threshold,
+            barge: clip.barge,
+            action: if clip.kind == "near" { "near" } else { "clip" }.into(),
+            model: self.cfg.wake_model.clone(),
+            offset_ms: clip.offset_ms,
+            ..Default::default()
+        };
+        self.rt.journal.wake_clip(w, wav, keep);
     }
 
     async fn send_data(&self, frame: Vec<u8>) {
@@ -1380,6 +1518,10 @@ impl Edge {
                 _ => continue,
             };
             if b.is_empty() {
+                continue;
+            }
+            if b[0] == WAKE_CLIP {
+                self.on_wake_clip(&b);
                 continue;
             }
             let session_audio = b[0] == 0x07;
@@ -1506,6 +1648,27 @@ impl Edge {
 mod tests {
     use super::*;
 
+    #[test]
+    fn night_insist_counts_calls_in_window() {
+        let t0 = Instant::now();
+        let mut c = Vec::new();
+        assert!(!night_insist(&mut c, t0, 3));
+        assert!(!night_insist(&mut c, t0 + Duration::from_secs(3), 3));
+        assert!(night_insist(&mut c, t0 + Duration::from_secs(6), 3));
+        // После ответа счёт заново.
+        assert!(!night_insist(&mut c, t0 + Duration::from_secs(7), 3));
+        // Старые зовы за окном не считаются.
+        let mut c = Vec::new();
+        assert!(!night_insist(&mut c, t0, 2));
+        assert!(!night_insist(&mut c, t0 + Duration::from_secs(31), 2));
+        assert!(night_insist(&mut c, t0 + Duration::from_secs(40), 2));
+        // 0 = никогда.
+        let mut c = Vec::new();
+        for i in 0..10 {
+            assert!(!night_insist(&mut c, t0 + Duration::from_secs(i), 0));
+        }
+    }
+
     fn tone(ms: usize, amp: i16) -> Vec<i16> {
         (0..ms * 16)
             .map(|i| if i % 2 == 0 { amp } else { -amp })
@@ -1563,5 +1726,23 @@ mod tests {
         assert!(ha_volume_to_device(0.1) < crate::volume::BUTTON_FLOOR);
         let back = device_volume_to_ha(ha_volume_to_device(0.5));
         assert!((back - 0.5).abs() < 0.03, "{back}");
+    }
+
+    #[test]
+    fn wake_clip_frame_is_parsed() {
+        let hdr = br#"{"kind":"near","score":0.42,"threshold":0.9,"rate":16000,"offsetMs":2000,"ageMs":900,"capturedMono":5}"#;
+        let mut b = vec![WAKE_CLIP];
+        b.extend_from_slice(&(hdr.len() as u32).to_be_bytes());
+        b.extend_from_slice(hdr);
+        b.extend_from_slice(&[1, 0, 2, 0]);
+        let (clip, pcm) = parse_wake_clip(&b).unwrap();
+        assert_eq!(clip.kind, "near");
+        assert_eq!((clip.offset_ms, clip.age_ms, clip.rate), (2000, 900, 16000));
+        assert_eq!(pcm, [1, 0, 2, 0]);
+        // Длина заголовка больше кадра, нечётный звук, пустой звук — мимо.
+        assert!(parse_wake_clip(&b[..20]).is_none());
+        assert!(parse_wake_clip(&b[..b.len() - 1]).is_none());
+        assert!(parse_wake_clip(&b[..b.len() - 4]).is_none());
+        assert!(parse_wake_clip(&[WAKE_CLIP, 0xff, 0xff, 0xff, 0xff]).is_none());
     }
 }
